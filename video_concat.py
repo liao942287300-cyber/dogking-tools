@@ -151,9 +151,20 @@ def encode_tail_lossless(frames, seg_path, fps, count=TAIL_FRAMES):
     return n
 
 
-# 段首过冲补偿总开关。不挂到节点 UI 上 —— 这是修生成端固有行为的一帧补丁，
+# 段首过冲补偿总开关。不挂到节点 UI 上 —— 这是修生成端固有行为的补丁，
 # 平时不需要动；真要关，把这里改成 False 即可。
 FIX_HEAD_OVERSHOOT = True
+# 引导放开后的头几帧画的是「过冲 → 反冲 → 收敛」的振铃，不是单纯第一帧亮：
+#   seg_0006 实测 94.9 / 93.9 / 90.0 / 90.2 / 90.3 / 91.4 …，稳态 92.5
+# 只压 1~2 帧等于把前两帧按到反冲的低点上，看着就是「先暗一下再慢慢亮回来」。
+# 所以按实测振铃长度取 6 帧，全部对齐到稳态亮度。
+HEAD_FIX_FRAMES = 6
+# 稳态参考：跳过振铃区，取第 8~15 帧的均值。
+# 不能拿「紧邻的下一帧」当目标 —— 那一帧自己还泡在振铃里（seg_0006 第 2 帧就比稳态低 2.5）。
+HEAD_REF_START = 8
+HEAD_REF_END = 16
+# 单帧最多纠 ±14 个灰度级：超过这个量基本都是真实画面变化（闪电、开灯、切镜），不该硬掰。
+HEAD_FIX_MAX = 14.0
 
 # 亮度口径：加权 luma，不是 RGB 等权平均。
 # 等权等于把蓝色当成和绿色一样亮，人眼不是这么看的。
@@ -169,6 +180,39 @@ def luma_mean(arr, stride=2):
     """
     sub = arr[::stride, ::stride].astype("float32")
     return float((sub @ LUMA_W).mean())
+
+
+def _flatten_head(frames):
+    """
+    把一段开头那几帧振铃按稳态亮度拉平。
+
+    只做加性亮度偏移：像素内容、帧数、时间轴都不动。偏移量按帧实测，
+    不预测任何曲线 —— 第 i 帧差多少就补多少，补到第 8~15 帧的均值上。
+
+    @param {list} frames 段开头的若干帧（uint8 RGB ndarray）
+    @returns {list} 同样长度的帧，前 HEAD_FIX_FRAMES 帧已对齐
+    """
+    n = len(frames)
+    if n <= 1:
+        return frames
+    lo = min(HEAD_REF_START, n - 1)
+    hi = min(HEAD_REF_END, n)
+    if hi - lo < 2:                  # 段太短，取后半段当参考
+        lo = max(0, n // 2)
+        hi = n
+    ref = sum(luma_mean(f) for f in frames[lo:hi]) / float(hi - lo)
+
+    out = []
+    for i, f in enumerate(frames):
+        if i >= HEAD_FIX_FRAMES:
+            out.append(f)
+            continue
+        delta = ref - luma_mean(f)
+        if abs(delta) < 0.4 or abs(delta) > HEAD_FIX_MAX:
+            out.append(f)            # 没差多少，或者差得离谱（真实画面变化）→ 不动
+            continue
+        out.append(np.clip(f.astype("float32") + delta, 0.0, 255.0).round().astype("uint8"))
+    return out
 
 
 def encode_segment(frames, path, fps):
@@ -289,14 +333,18 @@ def concat_segments(files, out_path, fps, audio=None):
     重编码而不是 remux：见模块文档。尺寸以第一段为准，不一致直接报错 ——
     混尺寸硬拼出来的画面会在接缝处跳一帧黑边。
 
-    段首过冲补偿（FIX_HEAD_OVERSHOOT）
+    段首振铃补偿（FIX_HEAD_OVERSHOOT）
     ------------------------------
-    引导段之后的第一个自由生成帧会被模型画亮，实测 +2.0~+8.6 个灰度级，而且比
-    引导帧本身还亮 —— 是冲过头，不是被拉过去。第 1 帧自己就回落。
+    引导段放开后的头几帧，模型画的是「过冲 → 反冲 → 收敛」的振铃，
+    实测形状（seg_0006，稳态 92.5）：
 
-    这里只压这一帧：第 0 帧先扣住，等第 1 帧解出来，按它的实测亮度做一次加性
-    偏移。目标直接取实测值，不预测任何东西；第 1 帧及之后一帧不动，首段跳过
-    （它没有引导帧，本来就没有这个过冲）。
+        94.9  93.9  90.0  90.2  90.3  91.4  91.9  92.5 …
+
+    也就是说前两帧偏亮、紧跟着五帧偏暗，再慢慢爬回稳态 —— 只压第 0 帧
+    或者只压前两帧，会把它们按到反冲的低点上，反而变成「先暗后亮」。
+    这里的做法：扣住段首若干帧，取第 8~15 帧的均值当稳态，前 6 帧按各自
+    实测偏差做加性偏移，一次对齐；偏差太大（>14 级）当作真实画面变化跳过。
+    首段没有引导，不做处理。
 
     接缝本身的整体影调差不做补偿 —— 跨段那一档原样留着。
     """
@@ -342,33 +390,26 @@ def concat_segments(files, out_path, fps, audio=None):
                             height,
                         )
                     )
-                # 段首过冲：引导段之后的第一个自由生成帧会被模型画亮
-                # （实测 +2.0~+8.6 个灰度级，且比引导帧本身还亮 —— 是冲过头，
-                # 不是被拉过去），第 1 帧自己就回落。这里把第 0 帧扣住，等第 1 帧
-                # 解出来再按它的实测亮度归位，不预测任何目标。
-                # 首段没有引导帧、本来就没有过冲，直接跳过。
-                pending = None          # 被扣住待修的第 0 帧
-                head_done = False       # 本段第 0 帧是否已经处理过
+                # 段首振铃：引导放开后的头几帧会「过冲 → 反冲 → 收敛」，
+                # 实测振幅 +3~+9 个灰度级、长度 5~6 帧。这里把前面的帧扣住，
+                # 等集齐 HEAD_REF_END 帧（含稳态参考区）再一次性对齐，
+                # 不预测任何曲线，按每帧实测偏差补。首段没有引导，直接跳过。
+                pending = []            # 被扣住待修的段首帧
                 for frame in part.decode(video=0):
                     arr = frame.to_ndarray(format="rgb24")
 
-                    if FIX_HEAD_OVERSHOOT and seg_i > 0 and not head_done:
-                        head_done = True
-                        pending = arr
+                    if FIX_HEAD_OVERSHOOT and seg_i > 0 and len(pending) < HEAD_REF_END:
+                        pending.append(arr)
                         continue
 
-                    if pending is not None:     # 手里是第 1 帧，先把第 0 帧归位再写
-                        delta = luma_mean(arr) - luma_mean(pending)
-                        if abs(delta) > 0.5:
-                            pending = np.clip(
-                                pending.astype("float32") + delta, 0.0, 255.0
-                            ).round().astype("uint8")
-                        for packet in stream.encode(
-                            av.VideoFrame.from_ndarray(pending, format="rgb24")
-                        ):
-                            container.mux(packet)
-                        written += 1
-                        pending = None
+                    if pending:             # 集齐参考区了，先把段首归位
+                        for held in _flatten_head(pending):
+                            for packet in stream.encode(
+                                av.VideoFrame.from_ndarray(held, format="rgb24")
+                            ):
+                                container.mux(packet)
+                            written += 1
+                        pending = []
 
                     for packet in stream.encode(
                         av.VideoFrame.from_ndarray(arr, format="rgb24")
@@ -376,9 +417,9 @@ def concat_segments(files, out_path, fps, audio=None):
                         container.mux(packet)
                     written += 1
 
-                if pending is not None:         # 只有 1 帧的段，兜一下
+                for held in _flatten_head(pending):   # 段太短、没集齐参考区：能修多少修多少
                     for packet in stream.encode(
-                        av.VideoFrame.from_ndarray(pending, format="rgb24")
+                        av.VideoFrame.from_ndarray(held, format="rgb24")
                     ):
                         container.mux(packet)
                     written += 1

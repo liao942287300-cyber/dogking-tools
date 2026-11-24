@@ -365,27 +365,44 @@ def _read_mp4(path):
 
 # ---------------------------------------------------------------- 段首过冲补偿
 
-def test_head_overshoot_is_flattened():
+def test_head_ringing_is_flattened():
     """
-    引导段之后的第一个自由生成帧会被模型画亮、第 1 帧回落（实测 +2.0~+8.6）。
-    合并时把第 0 帧压到第 1 帧的实测水平，第 1 帧及之后一帧不动。
+    段首不是「第一帧亮」而是振铃：过冲 → 反冲 → 收敛（实测 94.9/93.9/90.0/90.2/90.3/92.5）。
+    前 6 帧都要对齐到稳态，只压第 0 帧或前两帧会把画面按到反冲的低点上。
     """
     root = _isolate()
     a = os.path.join(root, "a.mp4")
     b = os.path.join(root, "b.mp4")
     _vc.encode_segment(_solid(10, 0.50), a, FPS)
-    # 段 2：第 0 帧过冲到 0.68，第 1 帧起回到 0.52
-    _vc.encode_segment(torch.cat([_solid(1, 0.68), _solid(9, 0.52)], dim=0), b, FPS)
+    # 段 2：0.535 过冲（+9 级）、0.472 反冲（-7 级），后面回到稳态 0.50
+    # 振幅按实测来（+2~+9 级），不能编一个超过 HEAD_FIX_MAX 的假数据
+    levels = [0.535, 0.528, 0.470, 0.472, 0.474, 0.480] + [0.50] * 10
+    frames = torch.cat([_solid(1, v) for v in levels], dim=0)
+    _vc.encode_segment(frames, b, FPS)
 
     out = os.path.join(root, "o.mp4")
     _vc.concat_segments([a, b], out, FPS, None)
     t = _read_mp4(out)
 
-    assert len(t) == 20, "补偿不能改帧数（%d）" % len(t)
-    assert abs(t[10] - 0.52) < 0.02, "第 0 帧没被压到第 1 帧水平（%.3f）" % t[10]
-    for i in range(11, 20):
-        assert abs(t[i] - 0.52) < 0.02, "第 %d 帧被动了（%.3f）" % (i, t[i])
+    assert len(t) == 26, "补偿不能改帧数（%d）" % len(t)
+    for i in range(6):
+        assert abs(t[10 + i] - 0.50) < 0.02, "第 %d 帧没对齐稳态（%.3f）" % (i, t[10 + i])
     assert abs(t[0] - 0.50) < 0.02, "首段被动了（%.3f）" % t[0]
+
+
+def test_head_fix_skips_real_flash():
+    """差得太离谱（>14 级）当作真实画面变化，不硬掰。"""
+    root = _isolate()
+    a = os.path.join(root, "a.mp4")
+    b = os.path.join(root, "b.mp4")
+    _vc.encode_segment(_solid(10, 0.50), a, FPS)
+    frames = torch.cat([_solid(1, 1.00), _solid(15, 0.50)], dim=0)
+    _vc.encode_segment(frames, b, FPS)
+
+    out = os.path.join(root, "o.mp4")
+    _vc.concat_segments([a, b], out, FPS, None)
+    t = _read_mp4(out)
+    assert t[10] > 0.9, "把真实的高亮帧也压了（%.3f）" % t[10]
 
 
 def test_head_fix_keeps_every_frame_of_a_single_frame_segment():
