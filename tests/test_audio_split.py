@@ -60,7 +60,7 @@ def _segments(*pairs):
 def test_parse_normal():
     segs = _av.parse_segments(_segments((0, 1.5, ""), (1.5, 3.0, "唱歌")))
     assert len(segs) == 2
-    assert segs[0] == {"start": 0.0, "end": 1.5, "prompt": "", "images": []}
+    assert segs[0] == {"start": 0.0, "end": 1.5, "prompt": "", "images": [], "strict_refs": False}
     assert segs[1]["prompt"] == "唱歌"
 
 

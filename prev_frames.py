@@ -239,6 +239,10 @@ class DogkingPrevSegmentFrames:
                                "单段模式是在调某一段，读到的 seg 文件是上一轮的，接上去反而错。"
                                "留 0 = 不判断",
                 }),
+                "启用续接": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "接「参考视频人物替换」的「联动判断」口。False = 直接输出占位帧、不读上一段",
+                }),
             },
         }
 
@@ -254,7 +258,7 @@ class DogkingPrevSegmentFrames:
 
     @classmethod
     def IS_CHANGED(cls, 段序号=1, 任务名="", 取末帧数=5, 片段根目录="", 缺段时="黑帧占位",
-                   段数=0):
+                   段数=0, 启用续接=True):
         # 片段被重写（重跑上一段）时要重算，否则会一直用旧的引导帧
         path, _kind = resolve_segment(段序号, 任务名, 片段根目录)
         try:
@@ -264,10 +268,19 @@ class DogkingPrevSegmentFrames:
             return "%s|missing|%d" % (path or "-", int(段数))
 
     def load_prev(self, 段序号, 任务名, 取末帧数=5, 片段根目录="", 缺段时="黑帧占位",
-                  段数=0):
+                  段数=0, 启用续接=True):
         idx = max(1, int(段序号))
         count = max(1, int(取末帧数))
         total = max(0, int(段数))
+
+        # ---- 联动开关关闭：不读上一段，直接占位，保证下游 switch 走「不引导」
+        if not bool(启用续接):
+            status = "续接开关关闭 · 输出占位帧（不引导）"
+            print("[dogking-tools] 上一段末帧：%s" % status)
+            return {
+                "ui": {"dogking_status": [status]},
+                "result": (_placeholder(), False, "", 0),
+            }
 
         # ---- 单段模式：段数填 1 说明在单独调某一段，磁盘上的 seg 文件属于上一轮，接上去是错的
         if total == 1:

@@ -710,6 +710,7 @@ class AudioSplitPanel {
     this.refShort = REF_SHORT_DEFAULT;
     this.refOpen = -1;      // 展开了参考图子行的段下标（-1 = 都没展开）
 
+    this.restore = this.restore.bind(this);
     this.build();
     this.bindAudio();
     this.restore();
@@ -2649,6 +2650,7 @@ class AudioSplitPanel {
   }
 
   restore() {
+    if (!this || !this.el) return;
     const raw = this.readWidget("分段数据");
     this.segments = readSegments(raw);
     const saved = readRange(raw);
@@ -2889,7 +2891,11 @@ if (app && api) {
   const origQueuePrompt = typeof app.queuePrompt === "function" ? app.queuePrompt.bind(app) : null;
   if (origQueuePrompt) {
     app.queuePrompt = function (...args) {
-      LIVE_PANELS.forEach((p) => p.flushCommit?.());
+      LIVE_PANELS.forEach((p) => {
+        p.flushCommit?.();
+        // 排队时钉住指纹：换音频后第一次跑，旧的 lastSig 会把自动连续误停
+        try { p.lastSig = p.executionSignature(); } catch (err) { /* 忽略 */ }
+      });
       return origQueuePrompt(...args);
     };
   }

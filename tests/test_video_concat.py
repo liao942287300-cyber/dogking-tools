@@ -131,6 +131,20 @@ def test_first_segment_clears_stale_parts():
     assert os.path.isfile(os.path.join(work, "seg_0001.mp4"))
 
 
+def test_clear_switch_is_forced_on_even_if_false():
+    """开关已写死为开：旧工作流/API 传 false 也必须先清旧片段。"""
+    root = _isolate()
+    work = os.path.join(root, _vc.CONCAT_ROOT, "强制清")
+    os.makedirs(work)
+    stale = os.path.join(work, "seg_0009.mp4")
+    _vc.encode_segment(_frames(3), stale, FPS)
+
+    _node().concat(图像=_frames(4), 段序号=1, 段数=3, fps=FPS, 任务名="强制清",
+                   开始时清空旧片段=False)
+    assert not os.path.exists(stale)
+    assert os.path.isfile(os.path.join(work, "seg_0001.mp4"))
+
+
 def test_keep_parts_when_asked():
     root = _isolate()
     node = _node()
@@ -417,6 +431,15 @@ def test_head_fix_keeps_every_frame_of_a_single_frame_segment():
     n = _vc.concat_segments([a, b], out, FPS, None)
     assert n == 6, "单帧段被吞掉了（写成 %d 帧）" % n
     assert len(_read_mp4(out)) == 6
+
+
+def test_frontend_hides_clear_switch():
+    """开关必须在界面上隐藏；新节点/旧工作流读盘后都钉回 true。"""
+    with open(os.path.join(HERE, "web", "js", "nodes", "video-concat.js"), encoding="utf-8") as f:
+        js = f.read()
+    assert "hideWidgetAsData(w)" in js
+    assert "w.value = true" in js
+    assert "onConfigure" in js
 
 
 if __name__ == "__main__":

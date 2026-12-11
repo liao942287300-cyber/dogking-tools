@@ -5,7 +5,8 @@
 守五件事：
 
   ① **配置容错** —— 老工作流没有这个字段、JSON 坏掉、张数超限，都不能抛异常。
-  ② **覆盖语义** —— 段内有图就整组覆盖全局，不是逐张合并；段内空着才回退全局。
+  ② **覆盖语义** —— 段内有图就整组覆盖全局，不是逐张合并；段内空着才回退全局，
+     但 `strict_refs`（本段显式声明）时空图也不回退。
   ③ **短边限制** —— 短边缩到指定值、长边等比，不裁切不补边。
   ④ **输出口** —— 永远吐 MAX_REFS 个，不足补 None（不能补灰图）。
   ⑤ **分段表** —— 每段的自定义图要跟着段一起存下来，改提示词不能把它冲掉。
@@ -91,6 +92,18 @@ def test_empty_segment_falls_back_to_global():
     assert _split.resolve_ref_paths({"images": ["", "  "]}, ["g1.png"]) == (["g1.png"], "global")
 
 
+def test_strict_empty_segment_does_not_fall_back():
+    """段里声明了参考图（哪怕是空）→ 本段就是不用图，不拿全局兜底。"""
+    assert _split.resolve_ref_paths({"images": [], "strict_refs": True}, ["g1.png"]) == ([], "segment")
+    assert _split.resolve_ref_paths({"images": ["", "  "], "strict_refs": True}, ["g1.png"]) == ([], "segment")
+
+
+def test_parse_segments_keeps_strict_flag():
+    raw = json.dumps({"segments": [{"start": 0, "end": 2, "images": [], "strict_refs": True}]})
+    segs = _split.parse_segments(raw)
+    assert segs[0]["strict_refs"] is True
+
+
 def test_no_refs_at_all():
     assert _split.resolve_ref_paths({}, []) == ([], "")
 
@@ -158,7 +171,7 @@ def test_outputs_always_six_slots_with_none(tmp_path):
     assert len(outs) == 6
     assert outs[0] is not None
     assert outs[1:] == (None,) * 5
-    assert "本段覆盖" in note
+    assert "本段独立" in note
     assert sizes == ["100x100"]
 
 
@@ -183,6 +196,33 @@ def test_non_image_extension_rejected(tmp_path):
     tensor, err = _split.load_reference_image(str(path), 1024)
     assert tensor is None
     assert "不是图片" in err
+
+
+def test_short_override_beats_ref_config_short(tmp_path):
+    """
+    视频分段的「参考短边」是节点 widget，必须压过参考图数据里的 short。
+    两处都写的时候以 widget 为准，不然用户在节点上改了数字却不生效。
+    """
+    a = _make_image(tmp_path / "a.png", 3000, 2000)
+    cfg = json.dumps({"short": 512, "images": [a]})
+    _, _, sizes = _split.build_reference_outputs({}, cfg, limit=6, short_override=960)
+    assert sizes == ["1440x960"]
+
+
+def test_short_override_zero_keeps_original(tmp_path):
+    """短边填 0 = 原图，不能被 ref_config 里的 512 抢回去。"""
+    a = _make_image(tmp_path / "a.png", 320, 480)
+    cfg = json.dumps({"short": 512, "images": [a]})
+    _, _, sizes = _split.build_reference_outputs({}, cfg, limit=6, short_override=0)
+    assert sizes == ["320x480"]
+
+
+def test_short_override_none_falls_back_to_config(tmp_path):
+    """不传 short_override（音频分段的调用）时行为完全不变。"""
+    a = _make_image(tmp_path / "a.png", 3000, 2000)
+    cfg = json.dumps({"short": 512, "images": [a]})
+    _, _, sizes = _split.build_reference_outputs({}, cfg, limit=6)
+    assert sizes == ["768x512"]
 
 
 # ---------------------------------------------------------------- ⑤ 分段表
@@ -267,7 +307,7 @@ def test_split_returns_image_tensors(tmp_path):
     assert tuple(first.shape) == (1, 128, 64, 3)
     assert tuple(second.shape) == (1, 64, 128, 3)
     assert r[14:] == (None,) * 4
-    assert "本段覆盖" in out["ui"]["dogking_status"][0]
+    assert "本段独立" in out["ui"]["dogking_status"][0]
 
 
 def test_split_falls_back_to_global_when_segment_has_none(tmp_path):

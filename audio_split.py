@@ -154,7 +154,7 @@ def segment_frame_plan(duration, overlap, has_prev):
 
 # ---------------------------------------------------------------- 分段表
 
-def parse_segments(raw):
+def parse_segments(raw, keep_video=False):
     """
     把前端写的分段 JSON 解析成干净的段列表。
 
@@ -162,6 +162,8 @@ def parse_segments(raw):
     `null`、字符串数字等中间状态，全部当「这段还没成形」丢掉，不抛异常。
 
     @param {str|dict|list} raw `{"segments":[...]}` / 数组 / JSON 字符串
+    @param {bool} keep_video True 时把每段的 `video` / `name` 一起带出来
+                            （参考视频分段用；音频分段用不到，默认不带）
     @returns {list} `[{"start": float, "end": float, "prompt": str}]`，按 start 升序
     """
     if isinstance(raw, dict):
@@ -185,12 +187,23 @@ def parse_segments(raw):
     for item in segments:
         if not isinstance(item, dict):
             continue
+        clip = str(item.get("video") or item.get("clip") or "").strip()
+        raw_start = item.get("start")
+        raw_end = item.get("end")
         try:
-            start = float(item.get("start"))
-            end = float(item.get("end"))
+            start = float(raw_start) if raw_start is not None else None
+            end = float(raw_end) if raw_end is not None else None
         except (TypeError, ValueError):
             continue
-        if not (end > start):
+        # 分段视频模式：只写了 video、没写时间的段先留着，交给 clamp_segments
+        # 按片段自己的时长补 0~结尾（这里滤掉就没机会补了）。
+        # 不带 video 时保持严格：缺时间就是「这段还没成形」，直接丢。
+        if start is None or end is None:
+            if not (keep_video and clip):
+                continue
+            start = 0.0 if start is None else start
+            end = 0.0 if end is None else end
+        if not (end > start) and not (keep_video and clip):
             continue
 
         # 每段的自定义参考图。空列表 / 缺字段都表示「沿用全局」，
@@ -208,8 +221,16 @@ def parse_segments(raw):
             "end": end,
             "prompt": str(item.get("prompt") or "").strip(),
             "images": images[:MAX_REFS],
+            "strict_refs": bool(item.get("strict_refs") or item.get("refs_strict") or item.get("strict")),
         })
-    out.sort(key=lambda seg: (seg["start"], seg["end"]))
+        if keep_video:
+            # 参考视频分段用：每段可以来自一个独立片段文件
+            out[-1]["video"] = clip
+            out[-1]["name"] = str(item.get("name") or item.get("label") or "").strip()
+    # 分段视频模式不按 start 排序：每段起点都是片段内的 0，排序会把
+    # 「A 段前半 / A 段后半 / B 段」打乱成「A 前半 / B / A 后半」。
+    if not (keep_video and any(seg.get("video") for seg in out)):
+        out.sort(key=lambda seg: (seg["start"], seg["end"]))
     return out
 
 
@@ -318,6 +339,9 @@ def resolve_ref_paths(segment, global_images):
     逐张合并会造出「换掉第 2 张、另外 5 张还是全局的」这种半换状态，对接镜头切换
     毫无用处，而且完全没法预期。
 
+    `strict_refs` 为真时表示「这一段自己声明了参考图」，哪怕声明的是空列表也
+    不回退全局 —— 否则某段明明写「本段不用参考图」，后端还是会偷偷塞上全局图。
+
     @returns {(list, str)} (路径列表, 来源 `segment` / `global` / 空串)
     """
     own = segment.get("images") if isinstance(segment, dict) else None
@@ -329,6 +353,8 @@ def resolve_ref_paths(segment, global_images):
                 picked.append(text)
         if picked:
             return picked[:MAX_REFS], "segment"
+        if segment.get("strict_refs"):
+            return [], "segment"
 
     kept = [str(p).strip() for p in (global_images or []) if str(p or "").strip()]
     if kept:
@@ -419,7 +445,7 @@ def load_reference_image(path, short_edge):
     return tensor, "%dx%d" % (img.size[0], img.size[1])
 
 
-def build_reference_outputs(segment, ref_config, limit=MAX_REFS):
+def build_reference_outputs(segment, ref_config, limit=MAX_REFS, short_override=None):
     """
     把一段的参考图准备成 `limit` 个输出值（不足补 None）。
 
@@ -430,6 +456,11 @@ def build_reference_outputs(segment, ref_config, limit=MAX_REFS):
     @returns {(tuple, str, list)} (输出元组, 状态描述, 每张图的尺寸说明)
     """
     short_edge, global_images = parse_ref_config(ref_config)
+    if short_override is not None:
+        try:
+            short_edge = max(0, min(int(short_override), 8192))
+        except (TypeError, ValueError):
+            pass
     paths, source = resolve_ref_paths(segment, global_images)
 
     tensors = []
@@ -444,9 +475,9 @@ def build_reference_outputs(segment, ref_config, limit=MAX_REFS):
         sizes.append(info)
 
     if not paths:
-        note = ""
+        note = " · 本段独立：无参考图" if source == "segment" else ""
     elif source == "segment":
-        note = " · 参考图 %d 张（本段覆盖）" % len(tensors)
+        note = " · 参考图 %d 张（本段独立）" % len(tensors)
     else:
         note = " · 参考图 %d 张（全局）" % len(tensors)
     if failed:

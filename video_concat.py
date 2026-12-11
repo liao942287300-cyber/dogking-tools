@@ -215,13 +215,14 @@ def _flatten_head(frames):
     return out
 
 
-def encode_segment(frames, path, fps):
+def encode_segment(frames, path, fps, audio=None):
     """
     把一批帧编码成 mp4 片段。
 
     @param frames {torch.Tensor} [B,H,W,C] float 0~1
     @param path {str} 输出文件
     @param fps {int} 帧率
+    @param audio {dict|None} 本段音频；给了就一起 mux 进 seg mp4
     @returns {int} 实际写入帧数
     """
     import av
@@ -239,8 +240,17 @@ def encode_segment(frames, path, fps):
         frames = frames[:, : height - height % 2, : width - width % 2, :]
         height, width = frames.shape[1], frames.shape[2]
 
+    audio_data, audio_rate, audio_channels = (None, 0, 0)
+    if audio is not None:
+        audio_data, audio_rate, audio_channels = _audio_payload(audio)
+
     container = av.open(path, "w")
     try:
+        # 音频流必须先建，再写视频包；否则时基为 0，mux 会报错
+        audio_stream = None
+        if audio_data is not None and audio_channels:
+            audio_stream = _add_audio_stream(container, audio_data, audio_rate, audio_channels)
+
         stream = container.add_stream("libx264", rate=int(fps))
         stream.width, stream.height = int(width), int(height)
         stream.pix_fmt = "yuv420p"
@@ -253,6 +263,10 @@ def encode_segment(frames, path, fps):
         # 🔴 flush：不调用的话编码器缓冲里的尾帧全丢，而且不报错
         for packet in stream.encode():
             container.mux(packet)
+
+        if audio_stream is not None:
+            _write_audio(container, audio_stream, audio_data, audio_rate,
+                         max_seconds=total / float(fps))
     finally:
         container.close()
     return int(total)
@@ -507,6 +521,10 @@ class DogkingVideoConcat:
                     "default": False,
                     "tooltip": "最后一段合并完成后，留着这一轮的临时片段（排查接缝问题时会用到）",
                 }),
+                "段音频": ("AUDIO", {
+                    "tooltip": "本段对应的音频切片；接了之后每个 seg_xxxx.mp4 自己就带声音。"
+                               "不接只影响片段预览，最终成片仍用「音频」整条音轨。",
+                }),
             },
         }
 
@@ -521,7 +539,7 @@ class DogkingVideoConcat:
     )
 
     def concat(self, 图像, 段序号, 段数, fps, 任务名,
-               音频=None, 开始时清空旧片段=True, 合并后保留片段=False, **kwargs):
+               音频=None, 开始时清空旧片段=True, 合并后保留片段=False, 段音频=None, **kwargs):
         # 兼容旧工作流：这两个开关原来叫「清空旧片段」/「保留片段」。
         # UI 重开会按新名字重建 widget，但直接提交的 API 格式工作流会把旧 key 传进来，
         # 不认就 TypeError —— 这里接住并映射，老工作流不用改动。
@@ -534,6 +552,9 @@ class DogkingVideoConcat:
             开始时清空旧片段 = kwargs.pop("清空旧片段")
         if "保留片段" in kwargs:
             合并后保留片段 = kwargs.pop("保留片段")
+        # 这个开关已经写死为开：段 1 必须先清掉同名任务上一轮的残留，
+        # 否则上一轮多出来的片段会被这次合并一起吞进去。旧工作流传 false 也忽略。
+        开始时清空旧片段 = True
         idx = max(1, int(段序号))
         total = max(1, int(段数))
         fps = max(1, int(fps))
@@ -544,7 +565,7 @@ class DogkingVideoConcat:
         # ---- 单段模式：段数 == 1，不碰累积目录，直接出一个独立文件
         if total == 1:
             final_path = os.path.join(out_root, "%s_%s.mp4" % (name, stamp))
-            frames = encode_segment(图像, final_path, fps)
+            frames = encode_segment(图像, final_path, fps, 段音频)
             status = "单段输出 · %s · %d 帧（%s）" % (
                 os.path.basename(final_path), frames, _fmt_seconds(frames, fps)
             )
@@ -568,7 +589,7 @@ class DogkingVideoConcat:
                 print("[dogking-tools] 分段合并：清掉 %d 个旧片段" % removed)
 
         seg_path = os.path.join(work_dir, "seg_%04d.mp4" % idx)
-        frames = encode_segment(图像, seg_path, fps)
+        frames = encode_segment(图像, seg_path, fps, 段音频)
         try:
             saved_tail = encode_tail_lossless(图像, seg_path, fps)
         except Exception as exc:  # noqa: BLE001

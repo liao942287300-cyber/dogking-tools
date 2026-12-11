@@ -66,6 +66,9 @@ _register_node_module("pv_meta_nodes", "提示词元数据嵌入")
 # 数字人音频分段（波形切段 + 每段提示词）
 _register_node_module("audio_split", "数字人音频分段")
 
+# 参考视频人物替换（面板切段 + 6 槽参考图 + 每段提示词，按段吐 Ref2VA 参考视频/参考音频 + 帧数账本）
+_register_node_module("video_split", "参考视频人物替换")
+
 # 分段视频合并（每段落盘，最后一段自动拼成一条）
 _register_node_module("video_concat", "分段视频合并")
 

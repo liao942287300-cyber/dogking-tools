@@ -10,10 +10,21 @@
  * widget 画在 onDrawForeground **之后**，画在节点里的状态条会被输入框盖住。
  */
 
+import { hideWidgetAsData } from "../lib/ui.js";
+
 const comfyAPI = window.comfyAPI || {};
 const app = comfyAPI.app?.app;
 
 const NODE_CONCAT = "DogkingVideoConcat";
+const CLEAR_WIDGET = "开始时清空旧片段";
+
+/** 写死开启 + 隐藏：值仍是 true 参与序列化，只是不给用户改。 */
+function fixClearWidget(node) {
+  const w = node.widgets?.find((x) => x.name === CLEAR_WIDGET);
+  if (!w) return;
+  w.value = true;
+  hideWidgetAsData(w);
+}
 
 /** 配色：进行中偏蓝、完成偏绿，扫一眼就知道这轮跑完没有 */
 const STYLE_PENDING = {
@@ -48,6 +59,19 @@ if (app) {
 
     async beforeRegisterNodeDef(nodeType, nodeData) {
       if (nodeData.name !== NODE_CONCAT) return;
+
+      const onNodeCreated = nodeType.prototype.onNodeCreated;
+      nodeType.prototype.onNodeCreated = function () {
+        onNodeCreated?.apply(this, arguments);
+        fixClearWidget(this);
+      };
+
+      const onConfigure = nodeType.prototype.onConfigure;
+      nodeType.prototype.onConfigure = function () {
+        onConfigure?.apply(this, arguments);
+        // 旧工作流可能存了 false；读盘后再钉回 true（widget 仍然隐藏）
+        fixClearWidget(this);
+      };
 
       const onExecuted = nodeType.prototype.onExecuted;
       nodeType.prototype.onExecuted = function (message) {

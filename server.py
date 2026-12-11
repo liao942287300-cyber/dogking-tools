@@ -7,8 +7,12 @@ PromptVault 相关接口分两批：
 """
 
 import asyncio
+import hashlib
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -43,6 +47,31 @@ FILTER_IMAGE = (
     "所有文件 (*.*)\0*.*\0\0"
 )
 TITLE_IMAGE = "选择参考图（可按住 Ctrl 一次多选）"
+
+FILTER_VIDEO = (
+    "视频文件\0*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v\0"
+    "MP4 (*.mp4)\0*.mp4\0"
+    "MOV (*.mov)\0*.mov\0"
+    "所有文件 (*.*)\0*.*\0\0"
+)
+TITLE_VIDEO = "选择参考视频（mp4 / mov / mkv / webm）"
+
+TITLE_VIDEOS = "选择分段视频（可按住 Ctrl 一次多选）"
+
+FILTER_PROMPT_SEG = (
+    "分段提示词文件\0*.json;*.txt;*.md\0"
+    "JSON (*.json)\0*.json\0"
+    "文本 (*.txt;*.md)\0*.txt;*.md\0"
+    "所有文件 (*.*)\0*.*\0\0"
+)
+TITLE_PROMPT_SEG = "选择分段提示词文件（dogking-seg-prompts json）"
+
+# 面板预览统一走 1080p / 24fps 代理：手机竖拍 4K60 直接丢给浏览器，
+# 预览和拖切点都会卡；节点后面取帧也按 24fps 处理，提前统一最省事。
+VIDEO_PREVIEW_LONG_EDGE = 1920
+VIDEO_PREVIEW_FPS = 24
+VIDEO_PROXY_DIR = os.path.join(tempfile.gettempdir(), "dogking_video_preview")
+_VIDEO_PROXY_CACHE = {}
 
 
 # 缩略图内存缓存：key = (路径, mtime, 大小, 边长)。
@@ -129,17 +158,22 @@ def _ask_file_windows(filter_str=FILTER_PROMPT, title=TITLE_PROMPT, default_ext=
     return buf.value or ""
 
 
-def _ask_images_windows(max_files=6):
+def _ask_multi_windows(filter_str=FILTER_IMAGE, title=TITLE_IMAGE, max_files=6, default_ext=""):
     """
-    Windows 原生「打开文件」对话框，**只能选图片、且支持一次多选**。
+    Windows 原生「打开文件」对话框，**支持一次多选**（过滤器可指定）。
 
     为什么不复用 `_ask_file_windows`：多选的结果格式完全不一样 ——
     Windows 写的是 `目录\\0文件1\\0文件2\\0\\0`，`.value` 在第一个 \\0 就截断了，
     必须拿整个 buffer 再切。另外带 OFN_ALLOWMULTISELECT 时缓冲区不够会**静默丢文件**，
     所以这里给 32K。
 
-    参考图一次要 6 张，分 6 次点、每次都重新导航到同一目录，实际用起来没人受得了。
+    参考图一次要 6 张、分段视频一次要十几条，分次点、每次都重新导航到同一目录，
+    实际用起来没人受得了。
 
+    @param {str} filter_str `\\0` 分隔的过滤器串
+    @param {str} title 对话框标题
+    @param {int} max_files 最多收几个
+    @param {str} default_ext 用户没打扩展名时自动补的后缀
     @returns {list} 选中的绝对路径，最多 `max_files` 个；取消返回空列表
     """
     import ctypes
@@ -185,11 +219,11 @@ def _ask_images_windows(max_files=6):
             pass
     ofn.hwndOwner = hwnd or None
 
-    ofn.lpstrFilter = FILTER_IMAGE
+    ofn.lpstrFilter = filter_str
     ofn.lpstrFile = ctypes.cast(buf, ctypes.c_wchar_p)
     ofn.nMaxFile = 32768
-    ofn.lpstrTitle = TITLE_IMAGE
-    ofn.lpstrDefExt = ""
+    ofn.lpstrTitle = title
+    ofn.lpstrDefExt = default_ext or ""
     # OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
     # | OFN_ALLOWMULTISELECT
     ofn.Flags = 0x00080000 | 0x00001000 | 0x00000800 | 0x00000008 | 0x00000200
@@ -208,21 +242,32 @@ def _ask_images_windows(max_files=6):
     return picked[: max(1, int(max_files))]
 
 
-def _ask_images_tk(max_files=6):
-    """非 Windows 兜底：tkinter 的多选对话框。"""
+def _ask_images_windows(max_files=6):
+    """图片多选（老接口，保留名字给 select_images 用）。"""
+    return _ask_multi_windows(FILTER_IMAGE, TITLE_IMAGE, max_files)
+
+
+def _ask_multi_tk(filter_str=FILTER_IMAGE, title=TITLE_IMAGE, max_files=6):
+    """非 Windows 兜底：tkinter 的多选对话框（过滤器从 Win32 串里抽）。"""
     try:
         import tkinter as tk
         from tkinter import filedialog
     except Exception as e:  # noqa: BLE001
         raise RuntimeError("当前环境没有 tkinter：%s" % e)
 
+    patterns = []
+    for chunk in (filter_str or "").split("\0"):
+        chunk = chunk.strip()
+        if chunk.startswith("*."):
+            patterns.extend(p for p in chunk.split(";") if p)
+
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
     try:
         files = filedialog.askopenfilenames(
-            title=TITLE_IMAGE,
-            filetypes=[("图片文件", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff"), ("所有文件", "*.*")],
+            title=title,
+            filetypes=[("支持的文件", " ".join(dict.fromkeys(patterns)) or "*.*"), ("所有文件", "*.*")],
         )
         return list(files)[: max(1, int(max_files))]
     finally:
@@ -230,6 +275,11 @@ def _ask_images_tk(max_files=6):
             root.destroy()
         except Exception:
             pass
+
+
+def _ask_images_tk(max_files=6):
+    """图片多选（老接口）。"""
+    return _ask_multi_tk(FILTER_IMAGE, TITLE_IMAGE, max_files)
 
 
 def _ask_file_tk(filter_str=FILTER_PROMPT, title=TITLE_PROMPT):
@@ -426,6 +476,202 @@ async def select_audio(request):
         _dialog_busy.release()
 
 
+async def select_video(request):
+    """弹系统原生文件选择框（只列视频），返回选中的路径。"""
+    global _dialog_busy
+    if not _dialog_busy.acquire(blocking=False):
+        return web.json_response({"path": "", "error": "已经有一个选择框开着，先关掉它"})
+
+    try:
+        if sys.platform == "win32":
+            loop = asyncio.get_running_loop()
+            path = await loop.run_in_executor(
+                None, lambda: _ask_file_windows(FILTER_VIDEO, TITLE_VIDEO, "mp4")
+            )
+        else:
+            path = _ask_file_tk(FILTER_VIDEO, TITLE_VIDEO)
+        return web.json_response({"path": path or ""})
+    except Exception as e:
+        return web.json_response({"path": "", "error": str(e)})
+    finally:
+        _dialog_busy.release()
+
+
+def _ffmpeg_exe():
+    """找 ffmpeg：PATH 优先，ComfyUI 便携包常见目录兜底。"""
+    candidates = [
+        os.environ.get("FFMPEG_BINARY", ""),
+        shutil.which("ffmpeg") or "",
+        r"C:\ffmpeg\bin\ffmpeg.exe",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "ffmpeg.exe"),
+    ]
+    for item in candidates:
+        if item and os.path.isfile(item):
+            return item
+    return "ffmpeg"
+
+
+def _video_proxy_for(path):
+    """
+    给面板预览生成 1080p / 24fps 代理，按 (路径, mtime, size) 缓存。
+
+    返回 (预览路径, 是否真的转码)。源片已经 <=1920 长边且本来就是 24fps 时直接返回原文件，
+    避免无意义地重编码；4K60、竖拍 60fps 这类会转成最长边 1920、24fps 的 H.264。
+    """
+    from .video_split import probe_video, resolve_audio_path
+
+    resolved = resolve_audio_path(path)
+    if not resolved:
+        raise FileNotFoundError("找不到视频文件：%s" % (path or "(空)"))
+
+    st = os.stat(resolved)
+    key = (os.path.abspath(resolved), int(st.st_mtime), int(st.st_size))
+    info = probe_video(resolved)
+    src_w = max(1, int(info.get("width") or 1))
+    src_h = max(1, int(info.get("height") or 1))
+    src_fps = float(info.get("fps") or 0.0)
+
+    # 已经满足预览规格：不转码
+    if max(src_w, src_h) <= VIDEO_PREVIEW_LONG_EDGE and abs(src_fps - VIDEO_PREVIEW_FPS) < 0.01:
+        return resolved, False
+
+    digest = hashlib.md5(
+        ("%s|%d|%d|%d|%d" % (key[0], key[1], key[2], VIDEO_PREVIEW_LONG_EDGE, VIDEO_PREVIEW_FPS)).encode("utf-8")
+    ).hexdigest()[:16]
+    os.makedirs(VIDEO_PROXY_DIR, exist_ok=True)
+    out_path = os.path.join(VIDEO_PROXY_DIR, digest + ".mp4")
+
+    cached = _VIDEO_PROXY_CACHE.get(key)
+    if cached and os.path.isfile(cached):
+        return cached, True
+    if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+        _VIDEO_PROXY_CACHE[key] = out_path
+        return out_path, True
+
+    scale = min(1.0, float(VIDEO_PREVIEW_LONG_EDGE) / float(max(src_w, src_h)))
+    tw = max(2, int(round(src_w * scale / 2.0)) * 2)
+    th = max(2, int(round(src_h * scale / 2.0)) * 2)
+
+    tmp_path = out_path + ".part.mp4"
+    cmd = [
+        _ffmpeg_exe(), "-y", "-hide_banner", "-loglevel", "error",
+        "-i", resolved,
+        "-map", "0:v:0", "-map", "0:a?",
+        "-vf", "scale=%d:%d:flags=lanczos,fps=%d,format=yuv420p" % (tw, th, VIDEO_PREVIEW_FPS),
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart", "-r", str(VIDEO_PREVIEW_FPS),
+        tmp_path,
+    ]
+    creationflags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
+    try:
+        subprocess.run(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            timeout=600, creationflags=creationflags, check=True,
+        )
+        os.replace(tmp_path, out_path)
+    except Exception:
+        try:
+            if os.path.isfile(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+    _VIDEO_PROXY_CACHE[key] = out_path
+    return out_path, True
+
+
+async def video_info(request):
+    """
+    读参考视频的硬参数，面板用。面板看到的是 1080p / 24fps 的预览代理；
+    原始文件名仍然返回，方便用户确认自己选的是哪一条。
+    """
+    body = await _read_json_body(request)
+    path = str(body.get("path") or "")
+
+    def _work():
+        from .video_split import probe_video, resolve_audio_path
+
+        resolved = resolve_audio_path(path)
+        if not resolved:
+            return {"ok": False, "error": "找不到视频文件：%s" % (path or "(没填路径)")}
+        try:
+            source_info = probe_video(resolved)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": "这个视频读不出来：%s" % e}
+
+        proxy = resolved
+        normalized = False
+        try:
+            proxy, normalized = _video_proxy_for(resolved)
+        except Exception as e:  # noqa: BLE001
+            # 预览代理不是必须的：转不出来至少还能用原片，不要把选择视频直接废掉
+            print("[dogking-tools] 视频预览代理失败，使用原文件：%s" % e)
+
+        try:
+            info = probe_video(proxy)
+        except Exception:  # noqa: BLE001
+            proxy = resolved
+            normalized = False
+            info = source_info
+        return {
+            "ok": True,
+            "duration": info["duration"],
+            "source_duration": source_info["duration"],
+            "width": info["width"],
+            "height": info["height"],
+            "fps": info["fps"],
+            "has_audio": info["has_audio"],
+            "name": os.path.basename(resolved),
+            "path": resolved,
+            "preview_path": proxy,
+            "normalized": bool(normalized),
+            "source_width": source_info["width"],
+            "source_height": source_info["height"],
+            "source_fps": source_info["fps"],
+        }
+
+    loop = asyncio.get_running_loop()
+    payload = await loop.run_in_executor(None, _work)
+    return web.json_response(payload)
+
+
+async def video_file(request):
+    """
+    把本机视频当 HTTP 资源吐出去（面板 <video> 预览用）。
+
+    query: path=<绝对路径 或 input 目录下的相对路径>
+           proxy=1 时先转成最长边 1920、24fps 的代理（缓存），否则直接原文件
+    返回: 二进制（FileResponse 自带 Range 支持，拖进度条才正常）
+    """
+    path = request.query.get("path", "")
+    use_proxy = str(request.query.get("proxy", "")).lower() in ("1", "true", "yes")
+
+    from .video_split import VIDEO_EXTENSIONS, resolve_audio_path
+
+    resolved = resolve_audio_path(path)
+    if not resolved:
+        return web.json_response(
+            {"ok": False, "error": "找不到视频文件：%s" % (path or "(空)")}, status=404
+        )
+    ext = os.path.splitext(resolved)[1].lower()
+    if ext not in VIDEO_EXTENSIONS:
+        return web.json_response(
+            {"ok": False, "error": "只允许视频文件：%s" % ext}, status=403
+        )
+
+    if use_proxy:
+        loop = asyncio.get_running_loop()
+        try:
+            resolved, _normalized = await loop.run_in_executor(None, _video_proxy_for, resolved)
+        except Exception as e:  # noqa: BLE001
+            # 代理转不出来时退回原文件，至少还能预览，不至于整块黑屏
+            print("[dogking-tools] 视频代理失败，退回原文件：%s" % e)
+
+    return web.FileResponse(resolved)
+
+
 async def select_images(request):
     """
     弹系统原生文件选择框（只列图片，**支持一次多选**），返回路径列表。
@@ -464,6 +710,208 @@ async def select_images(request):
         return web.json_response({"paths": [], "error": str(e)})
     finally:
         _dialog_busy.release()
+
+
+async def import_videos(request):
+    """
+    分段视频导入：一次多选文件，或选一个文件夹把里面的视频全列出来。
+
+    body: {"mode": "files"|"folder", "max": 240}
+    返回: {"ok": true, "mode": ..., "folder": ..., "clips": [...], "errors": [...]}
+          clips 每项 = {path, name, duration, fps, width, height, has_audio}
+
+    为什么由后端探测时长：面板要立刻把每个片段铺成一段（时间轴、段清单都要用），
+    浏览器 `<video>` 一条条 loadedmetadata 太慢，而且 4K60 的片段浏览器未必解得了。
+    """
+    body = await _read_json_body(request)
+    mode = str(body.get("mode") or "files").lower()
+    try:
+        limit = int(body.get("max") or 240)
+    except (TypeError, ValueError):
+        limit = 240
+    limit = max(1, min(limit, 240))
+
+    global _dialog_busy
+    if not _dialog_busy.acquire(blocking=False):
+        return web.json_response({"ok": False, "error": "已经有一个选择框开着，先关掉它", "clips": []})
+
+    try:
+        from .segment_prompts import list_media
+        from .video_split import VIDEO_EXTENSIONS
+
+        if mode == "folder":
+            if sys.platform == "win32":
+                loop = asyncio.get_running_loop()
+                folder = await loop.run_in_executor(None, _ask_folder_windows)
+            else:
+                folder = _ask_folder_tk()
+            if not folder:
+                return web.json_response({"ok": True, "mode": mode, "folder": "", "clips": [], "errors": []})
+            paths = list_media(folder, tuple(sorted(VIDEO_EXTENSIONS)), limit)
+        else:
+            folder = ""
+            if sys.platform == "win32":
+                loop = asyncio.get_running_loop()
+                paths = await loop.run_in_executor(
+                    None, lambda: _ask_multi_windows(FILTER_VIDEO, TITLE_VIDEOS, limit, "mp4")
+                )
+            else:
+                paths = _ask_multi_tk(FILTER_VIDEO, TITLE_VIDEOS, limit)
+            paths = [p for p in (paths or []) if os.path.splitext(p)[1].lower() in VIDEO_EXTENSIONS]
+
+        if not paths:
+            return web.json_response({"ok": True, "mode": mode, "folder": folder, "clips": [], "errors": []})
+
+        # 按文件名自然排序：seg_2 要排在 seg_10 前面，顺序就是段顺序
+        from .segment_prompts import natural_key
+        paths.sort(key=lambda p: natural_key(os.path.basename(p)))
+
+        def _probe(items):
+            from .video_split import probe_video
+
+            clips, errors = [], []
+            for path in items:
+                try:
+                    info = probe_video(path)
+                except Exception as e:  # noqa: BLE001
+                    errors.append("%s：%s" % (os.path.basename(path), e))
+                    continue
+                clips.append({
+                    "path": path,
+                    "name": os.path.basename(path),
+                    "duration": round(float(info.get("duration") or 0.0), 3),
+                    "fps": round(float(info.get("fps") or 0.0), 3),
+                    "width": int(info.get("width") or 0),
+                    "height": int(info.get("height") or 0),
+                    "has_audio": bool(info.get("has_audio")),
+                })
+            return clips, errors
+
+        loop = asyncio.get_running_loop()
+        clips, errors = await loop.run_in_executor(None, _probe, paths)
+        return web.json_response({
+            "ok": True, "mode": mode, "folder": folder, "clips": clips, "errors": errors,
+        })
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(e), "clips": []})
+    finally:
+        _dialog_busy.release()
+
+
+async def import_refs(request):
+    """
+    参考图批量导入：多选图片，或选一个文件夹把里面的图按名字顺序收进来。
+
+    body: {"mode": "files"|"folder", "max": 6}
+    返回: {"ok": true, "paths": [...], "folder": ...}
+
+    多选是刚需：6 张图分 6 次点、每次都要重新导航到同一目录，实际没法用。
+    """
+    body = await _read_json_body(request)
+    mode = str(body.get("mode") or "files").lower()
+    try:
+        limit = int(body.get("max") or 6)
+    except (TypeError, ValueError):
+        limit = 6
+    limit = max(1, min(limit, 24))
+
+    global _dialog_busy
+    if not _dialog_busy.acquire(blocking=False):
+        return web.json_response({"ok": False, "error": "已经有一个选择框开着，先关掉它", "paths": []})
+
+    try:
+        from .audio_split import IMAGE_EXTENSIONS
+        from .segment_prompts import list_media, natural_key
+
+        if mode == "folder":
+            if sys.platform == "win32":
+                loop = asyncio.get_running_loop()
+                folder = await loop.run_in_executor(None, _ask_folder_windows)
+            else:
+                folder = _ask_folder_tk()
+            if not folder:
+                return web.json_response({"ok": True, "mode": mode, "folder": "", "paths": []})
+            paths = list_media(folder, IMAGE_EXTENSIONS, limit)
+        else:
+            folder = ""
+            if sys.platform == "win32":
+                loop = asyncio.get_running_loop()
+                paths = await loop.run_in_executor(None, lambda: _ask_multi_windows(FILTER_IMAGE, TITLE_IMAGE, limit))
+            else:
+                paths = _ask_multi_tk(FILTER_IMAGE, TITLE_IMAGE, limit)
+            paths = [p for p in (paths or []) if os.path.splitext(p)[1].lower() in IMAGE_EXTENSIONS]
+
+        paths.sort(key=lambda p: natural_key(os.path.basename(p)))
+        return web.json_response({"ok": True, "mode": mode, "folder": folder, "paths": paths[:limit]})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(e), "paths": []})
+    finally:
+        _dialog_busy.release()
+
+
+async def import_prompt_file(request):
+    """
+    读「分段提示词文件」，顺手把每段的片段对上已经导入的分段视频。
+
+    body: {"path": "", "clips": ["...mp4", ...]}
+          path 留空 → 弹文件选择框
+    返回: 解析结果（`segment_prompts.normalize_prompt_data` 的结构）+ ok
+    """
+    body = await _read_json_body(request)
+    path = str(body.get("path") or "").strip()
+    clips_in = body.get("clips")
+    if not isinstance(clips_in, (list, tuple)):
+        clips_in = []
+
+    if not path:
+        global _dialog_busy
+        if not _dialog_busy.acquire(blocking=False):
+            return web.json_response({"ok": False, "error": "已经有一个选择框开着，先关掉它"})
+        try:
+            if sys.platform == "win32":
+                loop = asyncio.get_running_loop()
+                path = await loop.run_in_executor(
+                    None, lambda: _ask_file_windows(FILTER_PROMPT_SEG, TITLE_PROMPT_SEG, "json")
+                )
+            else:
+                path = _ask_file_tk(FILTER_PROMPT_SEG, TITLE_PROMPT_SEG)
+        except Exception as e:  # noqa: BLE001
+            return web.json_response({"ok": False, "error": str(e)})
+        finally:
+            _dialog_busy.release()
+        if not path:
+            return web.json_response({"ok": True, "canceled": True})
+
+    def _work():
+        from . import segment_prompts
+
+        data = segment_prompts.load_prompt_file(path)
+        clips = []
+        for item in clips_in:
+            if isinstance(item, dict):
+                clip_path = str(item.get("path") or "").strip()
+                clip_name = str(item.get("name") or "").strip()
+            else:
+                clip_path = str(item or "").strip()
+                clip_name = ""
+            if clip_path:
+                clips.append({"path": clip_path, "name": clip_name or os.path.basename(clip_path)})
+        warnings = segment_prompts.match_clips(data["segments"], clips)
+        data["warnings"] = list(data.get("warnings") or []) + warnings
+        data["clips"] = clips
+        return data
+
+    try:
+        loop = asyncio.get_running_loop()
+        payload = await loop.run_in_executor(None, _work)
+    except ValueError as e:
+        return web.json_response({"ok": False, "error": str(e), "path": path})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "读不了这个文件：%s" % e, "path": path})
+
+    payload["ok"] = True
+    payload["path"] = path
+    return web.json_response(payload)
 
 
 async def audio_peaks(request):
@@ -993,9 +1441,17 @@ def register_routes():
     _ROUTES.post("/dogking-tools/select_audio")(select_audio)
     _ROUTES.post("/dogking-tools/audio_peaks")(audio_peaks)
     _ROUTES.get("/dogking-tools/audio_file")(audio_file)
+    # 参考视频分段节点用：选视频 + 视频参数 + 预览代理
+    _ROUTES.post("/dogking-tools/select_video")(select_video)
+    _ROUTES.post("/dogking-tools/import_videos")(import_videos)
+    _ROUTES.post("/dogking-tools/video_info")(video_info)
+    _ROUTES.get("/dogking-tools/video_file")(video_file)
     # 参考图：多选对话框 + 缩略图/原图代理
     _ROUTES.post("/dogking-tools/select_images")(select_images)
+    _ROUTES.post("/dogking-tools/import_refs")(import_refs)
     _ROUTES.get("/dogking-tools/image_file")(image_file)
+    # 分段提示词文件：读文件 + 按片段名匹配提示词/参考图
+    _ROUTES.post("/dogking-tools/import_prompt_file")(import_prompt_file)
     _ROUTES.post("/dogking-tools/count")(count)
     _ROUTES.post("/dogking-tools/list_images")(list_images)
     _ROUTES.post("/dogking-tools/reset")(reset)
