@@ -870,7 +870,11 @@ class DogkingVideoSplit:
             "result": (
                 segment_audio, prompt, index + 1, out_total, duration, full_audio,
                 gen_length, valid_frames, crop_start, audio_start, overlap, frames,
-                one_w, one_h, float(二采像素 or 0.0), bool(switch_on and has_prev),
+                one_w, one_h, float(二采像素 or 0.0),
+                # 联动判断只反映「续接开关」本身：这里不能带上 has_prev，
+                # 否则第 1 段永远输出 False，上一段末帧节点会把"没有上一段"
+                # 误报成"续接开关关闭"。有没有上一段交给那个节点按段号自己判断。
+                bool(switch_on),
             ) + tuple(ref_outs),
         }
 

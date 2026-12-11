@@ -260,12 +260,16 @@ class DogkingPrevSegmentFrames:
     def IS_CHANGED(cls, 段序号=1, 任务名="", 取末帧数=5, 片段根目录="", 缺段时="黑帧占位",
                    段数=0, 启用续接=True):
         # 片段被重写（重跑上一段）时要重算，否则会一直用旧的引导帧
-        path, _kind = resolve_segment(段序号, 任务名, 片段根目录)
+        # 算指纹时 ComfyUI 拿不到连线上的值，一律传 None，所以这里得自己兜底，
+        # 否则 int(None) 抛 TypeError，被 execution.py 吞成 "WARNING: int() argument ..."
+        idx = int(段序号 or 1)
+        total = int(段数 or 0)
+        path, _kind = resolve_segment(idx, 任务名 or "", 片段根目录 or "")
         try:
             stat = os.stat(path)
-            return "%s|%d|%d|%d" % (path, stat.st_mtime_ns, stat.st_size, int(段数))
+            return "%s|%d|%d|%d" % (path, stat.st_mtime_ns, stat.st_size, total)
         except OSError:
-            return "%s|missing|%d" % (path or "-", int(段数))
+            return "%s|missing|%d" % (path or "-", total)
 
     def load_prev(self, 段序号, 任务名, 取末帧数=5, 片段根目录="", 缺段时="黑帧占位",
                   段数=0, 启用续接=True):
