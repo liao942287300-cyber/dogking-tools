@@ -23,6 +23,10 @@ const HIT_PX = 9;
 const MAX_REFS = 6;
 const REF_SHORT_DEFAULT = 960;
 const MAX_CLIPS = 240;
+// 提示词框：空着保持两行，有内容按内容长高，到上限才在框里滚动
+const PROMPT_MIN_H = 34;
+const PROMPT_MAX_H = 200;
+const GLOBAL_MAX_H = 120;
 // 旧工作流的 widgets_values 按位置存，改 widget 顺序必须做一次重排，否则整排值串位。
 // v2 = 自动连续挪到输出模式下面、画面比例挪到一采像素上面。
 const WIDGET_ORDER_V2 = [
@@ -80,11 +84,12 @@ function injectStyles() {
 .dk-vs input, .dk-vs textarea {
   background: #11151c; color: #dbe4f5; border: 1px solid #38455a;
   border-radius: 5px; padding: 3px 6px; font: inherit; outline: none;
+  box-sizing: border-box;
 }
-.dk-vs textarea { resize: vertical; }
+.dk-vs textarea { resize: vertical; line-height: 1.4; overflow-y: auto; }
 .dk-vs-global { display: flex; align-items: flex-start; gap: 6px; }
 .dk-vs-global-lbl { flex: 0 0 auto; color: #93a7c6; padding-top: 4px; }
-.dk-vs-global-input { flex: 1; min-height: 34px; max-height: 70px; }
+.dk-vs-global-input { flex: 1; min-height: 34px; }
 .dk-vs-refhead { display: flex; align-items: center; gap: 8px; color: #93a7c6; }
 .dk-vs-refhead input { width: 68px; }
 .dk-vs-refs { display: flex; gap: 6px; flex-wrap: wrap; min-height: 62px; }
@@ -136,7 +141,7 @@ function injectStyles() {
 .dk-vs-head { display: flex; align-items: center; gap: 6px; padding: 4px 6px; color: #9db2ce; }
 .dk-vs-head .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-vs-head button { padding: 1px 5px; font-size: 11px; }
-.dk-vs-prompt { display: block; width: calc(100% - 12px); margin: 0 6px 5px; min-height: 34px; max-height: 90px; }
+.dk-vs-prompt { display: block; width: calc(100% - 12px); margin: 0 6px 5px; min-height: 34px; }
 .dk-vs-segrefs { padding: 0 6px 6px; display: flex; gap: 5px; flex-wrap: wrap; }
 .dk-vs-segrefs .dk-vs-slot { width: 46px; height: 46px; }
 .dk-vs-empty { color: #7588a4; padding: 12px; text-align: center; }
@@ -151,6 +156,25 @@ function fmt(t) {
   const m = Math.floor(v / 60);
   const s = v - m * 60;
   return `${m}:${s.toFixed(1).padStart(4, "0")}`;
+}
+
+/** 提示词框按内容长高：空着是两行，写多少显示多少，超上限就在框内滚动。 */
+function fitTextarea(el, max = PROMPT_MAX_H) {
+  if (!el) return;
+  el.style.height = "auto";
+  const need = el.scrollHeight;
+  if (!need) return; // 面板还没排版（隐藏 / 刚创建），保留当前高度
+  const h = Math.min(max, Math.max(PROMPT_MIN_H, need + 2)); // +2 补上下边框
+  el.style.height = `${h}px`;
+  el.style.overflowY = need + 2 > max ? "auto" : "hidden";
+}
+
+/** 面板不可见时量不到 scrollHeight，先用字数估一个行数兜底。 */
+function estimateRows(text) {
+  const s = String(text || "");
+  if (!s) return 2;
+  const lines = s.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 36)), 0);
+  return Math.max(1, Math.min(9, lines));
 }
 
 function cleanPaths(raw, limit = MAX_REFS) {
@@ -312,6 +336,7 @@ class VideoSplitPanel {
     this.globalPromptEl.placeholder = "所有段共用；某段自己写了就以那段的为准";
     this.globalPromptEl.addEventListener("input", () => {
       this.writeWidget("全局提示词", this.globalPromptEl.value);
+      fitTextarea(this.globalPromptEl, GLOBAL_MAX_H);
     });
     gp.appendChild(this.globalPromptEl);
 
@@ -412,6 +437,8 @@ class VideoSplitPanel {
       gp, bar, imp, wrapVideo, scrubWrap, wrapCanvas, range, exec, this.flashEl, tools, this.listEl
     );
     this.mount.appendChild(this.el);
+    // 挂进 DOM 之后再量一次：工作流加载时全局提示词可能已经很长
+    requestAnimationFrame(() => fitTextarea(this.globalPromptEl, GLOBAL_MAX_H));
 
     // 阻止事件冒泡到 litegraph
     const stop = (e) => e.stopPropagation();
@@ -570,6 +597,7 @@ class VideoSplitPanel {
     const path = String(this.readWidget("视频路径") || "").trim();
     if (this.globalPromptEl) {
       this.globalPromptEl.value = String(this.readWidget("全局提示词") || "");
+      fitTextarea(this.globalPromptEl, GLOBAL_MAX_H);
     }
     const refs = parseRefs(this.readWidget("参考图数据"));
     this.globalRefs = refs.images;
@@ -1826,13 +1854,14 @@ class VideoSplitPanel {
 
       const prompt = document.createElement("textarea");
       prompt.className = "dk-vs-prompt";
-      prompt.rows = 2;
+      prompt.rows = estimateRows(seg.prompt);
       prompt.placeholder = "本段提示词（留空用全局）";
       prompt.value = seg.prompt || "";
       prompt.addEventListener("pointerdown", (e) => e.stopPropagation());
       prompt.addEventListener("keydown", (e) => e.stopPropagation());
       prompt.addEventListener("input", () => {
         seg.prompt = prompt.value;
+        fitTextarea(prompt);
         this.scheduleCommit();
       });
       prompt.addEventListener("focus", () => this.setActive(i));
@@ -1858,6 +1887,9 @@ class VideoSplitPanel {
       row.append(head, prompt, refs);
       this.listEl.appendChild(row);
       this.rows.push(row);
+      // 插进 DOM 才有宽度可量：建完立刻按内容定高，不用等用户点一下
+      fitTextarea(prompt);
+      if (!prompt.scrollHeight) requestAnimationFrame(() => fitTextarea(prompt));
     });
   }
 
