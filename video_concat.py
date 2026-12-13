@@ -151,9 +151,14 @@ def encode_tail_lossless(frames, seg_path, fps, count=TAIL_FRAMES):
     return n
 
 
-# 段首过冲补偿总开关。不挂到节点 UI 上 —— 这是修生成端固有行为的补丁，
-# 平时不需要动；真要关，把这里改成 False 即可。
-FIX_HEAD_OVERSHOOT = True
+# 段首过冲补偿总开关。不挂到节点 UI 上 —— 这是修生成端固有行为的补丁。
+#
+# 2026-12-14 关闭：现行流水线（一采全去噪 + 尾帧续接）的分段段首没有振铃，
+# 只有跟着内容走的单调亮度斜坡（实测 seg_0004：130.6→131.7 平滑上升，
+# 第 8~15 帧稳态 136.9）。把斜坡按稳态均值拉平 = 前 6 帧整体提亮 +5 级、
+# 第 7 帧再掉回去，白裙/白墙的镜头看着就是「接缝处闪一下白光」。
+# 真要让生成端再出现振铃、需要重开这个补丁时，改成 True 即可。
+FIX_HEAD_OVERSHOOT = False
 # 引导放开后的头几帧画的是「过冲 → 反冲 → 收敛」的振铃，不是单纯第一帧亮：
 #   seg_0006 实测 94.9 / 93.9 / 90.0 / 90.2 / 90.3 / 91.4 …，稳态 92.5
 # 只压 1~2 帧等于把前两帧按到反冲的低点上，看着就是「先暗一下再慢慢亮回来」。
@@ -409,10 +414,14 @@ def concat_segments(files, out_path, fps, audio=None):
                 # 等集齐 HEAD_REF_END 帧（含稳态参考区）再一次性对齐，
                 # 不预测任何曲线，按每帧实测偏差补。首段没有引导，直接跳过。
                 pending = []            # 被扣住待修的段首帧
+                head_done = False       # 段首只修一次；不设这个标记，flush 完 pending
+                                        # 清空后条件又成立，会在第 17 帧再扣一批 16 帧、
+                                        # 把第 17~22 帧又拉一遍（第二次闪）
                 for frame in part.decode(video=0):
                     arr = frame.to_ndarray(format="rgb24")
 
-                    if FIX_HEAD_OVERSHOOT and seg_i > 0 and len(pending) < HEAD_REF_END:
+                    if (FIX_HEAD_OVERSHOOT and seg_i > 0 and not head_done
+                            and len(pending) < HEAD_REF_END):
                         pending.append(arr)
                         continue
 
@@ -424,6 +433,7 @@ def concat_segments(files, out_path, fps, audio=None):
                                 container.mux(packet)
                             written += 1
                         pending = []
+                        head_done = True
 
                     for packet in stream.encode(
                         av.VideoFrame.from_ndarray(arr, format="rgb24")
