@@ -168,5 +168,5 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "DogkingMatchAspectSize": "同比例定尺寸（dogking-tools）",
+    "DogkingMatchAspectSize": "H3 同比例定尺寸（dogking-tools）",
 }

@@ -41,7 +41,6 @@ KJNodes 的 VRAM Debug、MK 显存清理、Easy-Use 的 cleanGpuUsed 等节点�
 import ctypes
 import gc
 import sys
-import threading
 import time
 import warnings
 import weakref
@@ -288,120 +287,128 @@ def _trim_own_working_set():
     return ok
 
 
-def _schedule_deferred_release(trim_working_set=True, delay=2.0):
-    """
-    节点跑完这一刻，本轮 prompt 的 ExecutionList 还握着本次运行产出的引用，
-    大张量要等本次 prompt 结束才真正释放。延迟一点再 gc + 收缩工作集，
-    把这一轮结束后释放的内存也还回系统（只做纯 Python/系统调用，不碰 CUDA）。
-    """
-    def _run():
-        try:
-            gc.collect()
-            if trim_working_set:
-                _trim_own_working_set()
-        except Exception:
-            pass
+# ---------------------------------------------------------------- Manager 同款 /free 两个功能
 
-    t = threading.Timer(delay, _run)
-    t.daemon = True
-    t.start()
+def _find_prompt_queue():
+    """拿运行中的 ComfyUI PromptServer.prompt_queue（主循环处理 /free 标志用的队列）。"""
+    try:
+        from server import PromptServer
+        inst = getattr(PromptServer, "instance", None)
+        q = getattr(inst, "prompt_queue", None)
+        if q is not None and hasattr(q, "set_flag"):
+            return q
+    except Exception:
+        pass
+    return None
 
 
-# ---------------------------------------------------------------- 节点
+def _fallback_manager_free(unload_models=True, free_memory=False):
+    """拿不到 prompt_queue 时的兜底：在节点内直接做等价动作。"""
+    details = []
+    if free_memory:
+        removed, est_bytes, cache_details = clear_execution_caches(True, True)
+        details.append("outputs/objects 清 %d 条/%.1fMB" % (removed, est_bytes / (1024 * 1024)))
+        details.extend(cache_details)
+    gc.collect()
+    try:
+        import comfy.model_management as mm
+        if unload_models:
+            mm.unload_all_models()
+            details.append("unload_all_models")
+        mm.soft_empty_cache()
+    except Exception as e:
+        details.append("comfy 回收失败:%s" % e)
+    _trim_own_working_set()
+    gc.collect()
+    return "；".join(details) if details else "已执行"
 
-class DogkingClearExecCache:
+
+def _request_manager_free(unload_models=True, free_memory=False):
     """
-    清执行缓存：真正清空 ComfyUI 的节点输出缓存（跨段累积的 IMAGE / LATENT 张量）。
+    复刻 ComfyUI Manager 两个吸尘器按钮：走 /free 同一套 prompt_queue 标志，
+    由 ComfyUI 主循环在当前 prompt 结束后执行（卸载模型 / executor.reset / gc / empty_cache）。
+
+    @returns {(bool, str)} (是否走队列, 报告)
     """
+    q = _find_prompt_queue()
+    if q is not None:
+        if unload_models:
+            q.set_flag("unload_models", True)
+        if free_memory:
+            q.set_flag("free_memory", True)
+        flags = []
+        if unload_models:
+            flags.append("unload_models")
+        if free_memory:
+            flags.append("free_memory")
+        return True, "已提交主循环标志 %s（/free 同款，当前 prompt 结束后执行）" % "+".join(flags)
+
+    # 兜底模式
+    report = _fallback_manager_free(unload_models, free_memory)
+    return False, "未找到 prompt_queue，已在节点内直接执行：" + report
+
+
+class DogkingManagerCleanup:
+    """
+    ComfyUI Manager 两个清理按钮二合一：
+      模式=卸载模型             → /free {"unload_models": true}，只卸载模型
+      模式=释放模型与节点缓存   → /free {"unload_models": true, "free_memory": true}，卸载模型 + 清节点执行缓存
+    两个动作都通过 prompt_queue 标志交给 ComfyUI 主循环，在当前 prompt 结束后执行。
+    """
+
+    MODE_UNLOAD = "卸载模型"
+    MODE_FREE = "释放模型与节点缓存"
 
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "清输出缓存": ("BOOLEAN", {
-                    "default": True,
-                    "tooltip": "清空执行器的 outputs 缓存（节点输出的 IMAGE / LATENT 等张量都在这里）",
-                }),
-                "清对象缓存": ("BOOLEAN", {
-                    "default": True,
-                    "tooltip": "清空执行器的 objects 缓存（对象的内部缓存）",
-                }),
-                "卸载模型": ("BOOLEAN", {
-                    "default": False,
-                    "tooltip": "顺便把模型从显存/内存卸掉（下次排队会重新加载，按需开启）",
-                }),
-                "收缩工作集": ("BOOLEAN", {
-                    "default": True,
-                    "tooltip": "Windows 下把本进程占用的物理内存还给系统（需要管理员权限时自动跳过）",
+                "模式": ([cls.MODE_UNLOAD, cls.MODE_FREE], {
+                    "default": cls.MODE_FREE,
+                    "tooltip": "卸载模型 = Manager 第一个按钮；释放模型与节点缓存 = Manager 第二个按钮（多清 execution 节点缓存）",
                 }),
             },
             "optional": {
                 "触发输入": ("*", {
-                    "tooltip": "把段尾任意输出（比如分段视频合并的画面输出）接过来，节点才会排在它后面执行",
+                    "tooltip": "把段尾任意输出接过来，确保节点在流程末尾执行；实际清理由主循环在当前 prompt 结束后完成",
                 }),
             },
         }
 
-    RETURN_TYPES = ("FLOAT", "INT", "STRING")
-    RETURN_NAMES = ("估算释放_MB", "清掉条目", "报告")
-    FUNCTION = "clear_cache"
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("报告",)
+    FUNCTION = "run"
     CATEGORY = "dogking-tools"
     OUTPUT_NODE = True
-    DESCRIPTION = "真正清空 ComfyUI 执行输出缓存（节点输出缓存），释放跨段累积的 IMAGE / LATENT 张量内存"
+    DESCRIPTION = "同 ComfyUI Manager 两个清理按钮：选「卸载模型」只卸模型；选「释放模型与节点缓存」卸模型+清节点执行缓存+释放显存/内存"
 
     @classmethod
     def IS_CHANGED(cls, **kwargs):
-        # 返回时间戳：保证每次排队都真的执行，不会被缓存跳过
         return time.time()
 
-    def clear_cache(self, 清输出缓存=True, 清对象缓存=True, 卸载模型=False, 收缩工作集=True, **kwargs):
-        _ = kwargs.get("触发输入")   # 只用来建立依赖顺序，用完即放
+    def run(self, 模式=None, **kwargs):
+        if 模式 is None:
+            模式 = self.MODE_FREE
+        _ = kwargs.get("触发输入")
+        free_memory = (模式 == self.MODE_FREE)
         rss_before, avail_before = _mem_info_mb()
-
-        removed, est_bytes, details = clear_execution_caches(清输出缓存, 清对象缓存)
-
-        # 断开引用后回收：Python 堆 -> 显存缓存 -> 工作集
-        gc.collect()
-        try:
-            import comfy.model_management as mm
-            if 卸载模型:
-                mm.unload_all_models()
-            mm.soft_empty_cache()
-        except Exception as e:
-            details.append("comfy 内存回收调用失败:%s" % e)
-        if 收缩工作集:
-            _trim_own_working_set()
-        gc.collect()
-
-        rss_after, avail_after = _mem_info_mb()
-        freed_mb = max(0.0, (rss_before - rss_after))
-        est_mb = est_bytes / (1024 * 1024)
-
-        if not details:
-            detail_text = "未找到执行器或缓存本来就是空的"
-        else:
-            detail_text = "；".join(details)
-
-        lines = [
-            "清执行缓存：%s" % detail_text,
-            "估算清掉张量 %.1f MB（%d 条缓存）" % (est_mb, removed),
-            "进程内存 %.1f MB -> %.1f MB（-%.1f MB）" % (rss_before, rss_after, freed_mb),
-            "系统可用内存 %.1f MB -> %.1f MB（+%.1f MB）" % (
-                avail_before, avail_after, avail_after - avail_before),
-        ]
-        report = "\n".join(lines)
-        print("[dogking-tools] " + report.replace("\n", " | "))
-        # 本轮 prompt 结束后再做一次回收 + 收缩工作集（大张量这时才真正释放）
-        _schedule_deferred_release(收缩工作集, delay=2.0)
-        return (est_mb, int(removed), report)
+        queued, msg = _request_manager_free(unload_models=True, free_memory=free_memory)
+        if not queued:
+            rss_after, avail_after = _mem_info_mb()
+            msg += " | 进程内存 %.1f→%.1f MB，系统可用 %.1f→%.1f MB" % (
+                rss_before, rss_after, avail_before, avail_after)
+        label = "释放模型与节点缓存" if free_memory else "卸载模型"
+        report = "%s：%s" % (label, msg)
+        print("[dogking-tools] " + report)
+        return (report,)
 
 
 NODE_CLASS_MAPPINGS = {
-    "DogkingClearExecCache": DogkingClearExecCache,
+    "DogkingManagerCleanup": DogkingManagerCleanup,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "DogkingClearExecCache": "清执行缓存（dogking-tools）",
+    "DogkingManagerCleanup": "清理模型与缓存（dogking-tools）",
 }
 
 # 插件加载时就把登记钩子装上（此时 prompt_worker 线程通常还没启动）

@@ -1028,5 +1028,5 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "DogkingAudioSplit": "数字人音频分段（dogking-tools）",
+    "DogkingAudioSplit": "H3 数字人音频分段（dogking-tools）",
 }

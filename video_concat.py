@@ -665,5 +665,5 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "DogkingVideoConcat": "分段视频合并（dogking-tools）",
+    "DogkingVideoConcat": "H3 分段视频合并（dogking-tools）",
 }

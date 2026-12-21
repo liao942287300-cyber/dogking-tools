@@ -82,8 +82,8 @@ _register_node_module("prev_frames", "上一段末帧续接")
 # 同比例定尺寸（上采样目标宽高：保持和一采同比例，32 倍数，换比例自动跟）
 _register_node_module("aspect_size", "同比例定尺寸")
 
-# 清执行缓存（真正清空 ComfyUI 执行输出缓存，释放跨段累积的 IMAGE / LATENT 张量）
-_register_node_module("exec_cache_clear", "清执行缓存")
+# 卸载模型 / 释放模型与节点缓存（与 ComfyUI Manager 两个清理按钮同款）
+_register_node_module("exec_cache_clear", "卸载模型 / 释放模型与节点缓存")
 
 # 续接引导加噪 —— 2026-11-20 停用：清空所有画质补丁，引导帧原样进模型。
 # 模块文件保留，需要回滚时把下面一行放开即可。

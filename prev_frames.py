@@ -364,5 +364,5 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "DogkingPrevSegmentFrames": "上一段末帧续接（dogking-tools）",
+    "DogkingPrevSegmentFrames": "H3 上一段末帧续接（dogking-tools）",
 }

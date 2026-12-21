@@ -884,5 +884,5 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "DogkingVideoSplit": "参考视频人物替换（dogking-tools）",
+    "DogkingVideoSplit": "H3 参考视频人物替换（dogking-tools）",
 }
