@@ -18,6 +18,7 @@
  */
 
 import { drawBadge, setWidgetVisible, moveWidgetAfter } from "./lib/ui.js";
+import { t } from "./lib/i18n.js";
 
 // T03：PromptVault 的两个新节点（图片+提示词 / 词库）。
 // 它们各自在模块内 app.registerExtension，这里只负责把模块加载进来。
@@ -105,7 +106,7 @@ function boot() {
         /* ---------------- 文件选择按钮 ---------------- */
         const pathWidget = find("文件路径");
         if (pathWidget) {
-          const btn = node.addWidget("button", "选择文件", null, async () => {
+          const btn = node.addWidget("button", t("选择文件", "Select File"), null, async () => {
             try {
               const res = await api.fetchApi("/dogking-tools/select_file", { method: "POST" });
               const data = await res.json();
@@ -115,10 +116,10 @@ function boot() {
                 node.setDirtyCanvas?.(true, true);
                 refreshTotal(node, data.path);
               } else if (data?.error) {
-                alert("打开文件选择框失败：\n" + data.error);
+                alert(t("打开文件选择框失败：\n", "Failed to open file dialog:\n") + data.error);
               }
             } catch (err) {
-              alert("请求失败：" + err);
+              alert(t("请求失败：", "Request failed: ") + err);
             }
           });
 
@@ -145,7 +146,7 @@ function boot() {
         // 以前这是个常驻 BOOLEAN 开关：用户打开后忘了关，每次执行都把 index
         // 归零，自动连续就永远卡在第 1 行。改成按钮后点一下只清一次计数。
         const contWidget = find("自动连续");
-        const resetBtn = node.addWidget("button", "重置计数", null, async () => {
+        const resetBtn = node.addWidget("button", t("重置计数", "Reset Counter"), null, async () => {
           try {
             const res = await api.fetchApi("/dogking-tools/reset", {
               method: "POST",
@@ -156,13 +157,13 @@ function boot() {
             });
             const data = await res.json();
             if (data?.ok) {
-              node.dogkingStatus = "计数已重置（下次从第 1 行开始）";
+              node.dogkingStatus = t("计数已重置（下次从第 1 行开始）", "Counter reset (will start from line 1 next run)");
               node.setDirtyCanvas?.(true, true);
             } else {
-              alert("重置失败：" + (data?.error || "未知错误"));
+              alert(t("重置失败：", "Reset failed: ") + (data?.error || t("未知错误", "unknown error")));
             }
           } catch (err) {
-            alert("重置请求失败：" + err);
+            alert(t("重置请求失败：", "Reset request failed: ") + err);
           }
         });
 
@@ -336,7 +337,7 @@ function boot() {
             return r;
           };
 
-          const btn = node.addWidget("button", "选择文件夹", null, async () => {
+          const btn = node.addWidget("button", t("选择文件夹", "Select Folder"), null, async () => {
             try {
               const res = await api.fetchApi("/dogking-tools/select_folder", { method: "POST" });
               const data = await res.json();
@@ -345,10 +346,10 @@ function boot() {
                 if (typeof folderWidget.callback === "function") folderWidget.callback(data.path);
                 node.setDirtyCanvas?.(true, true);
               } else if (data?.error) {
-                alert("打开文件夹选择框失败：\n" + data.error);
+                alert(t("打开文件夹选择框失败：\n", "Failed to open folder dialog:\n") + data.error);
               }
             } catch (err) {
-              alert("请求失败：" + err);
+              alert(t("请求失败：", "Request failed: ") + err);
             }
           });
           // 按钮挪到「文件夹路径」正下方
@@ -382,7 +383,7 @@ function boot() {
 
         /* ---------------- 重置计数按钮 ---------------- */
         const contWidget = find("自动连续");
-        const resetBtn = node.addWidget("button", "重置计数", null, async () => {
+        const resetBtn = node.addWidget("button", t("重置计数", "Reset Counter"), null, async () => {
           try {
             const res = await api.fetchApi("/dogking-tools/reset", {
               method: "POST",
@@ -391,14 +392,14 @@ function boot() {
             });
             const data = await res.json();
             if (data?.ok) {
-              node.dogkingStatus = "计数已重置（下次从第一张开始）";
+              node.dogkingStatus = t("计数已重置（下次从第一张开始）", "Counter reset (will start from image 1 next run)");
               updateImageHeader(node);
               node.setDirtyCanvas?.(true, true);
             } else {
-              alert("重置失败：" + (data?.error || "未知错误"));
+              alert(t("重置失败：", "Reset failed: ") + (data?.error || t("未知错误", "unknown error")));
             }
           } catch (err) {
-            alert("重置请求失败：" + err);
+            alert(t("重置请求失败：", "Reset request failed: ") + err);
           }
         });
         moveWidgetAfter(node, resetBtn, contWidget);
@@ -409,14 +410,14 @@ function boot() {
 
         const head = document.createElement("div");
         head.className = "dk-drop-head";
-        head.textContent = "共 0 张";
+        head.textContent = t("共 0 张", "0 images");
 
         const grid = document.createElement("div");
         grid.className = "dk-drop-grid";
 
         const empty = document.createElement("div");
         empty.className = "dk-drop-empty";
-        empty.textContent = "拖拽图片到这里，或点上方「选择文件夹」";
+        empty.textContent = t("拖拽图片到这里，或点上方「选择文件夹」", "Drop images here, or click \"Select Folder\" above");
 
         dropEl.appendChild(head);
         dropEl.appendChild(grid);
@@ -594,7 +595,7 @@ async function refreshTotal(node, path) {
       body: JSON.stringify({ path }),
     });
     const data = await res.json();
-    node.dogkingStatus = data?.error ? data.error : `共 ${data.total} 条`;
+    node.dogkingStatus = data?.error ? data.error : t(`共 ${data.total} 条`, `${data.total} prompts`);
     node.setDirtyCanvas?.(true, true);
   } catch (err) {
     // 静默失败，不影响主流程
@@ -752,13 +753,15 @@ function updateImageHeader(node) {
   const folderTotal = Number(node.dogkingFolderTotal) || 0;
   const total = manual + folderTotal;
   if (!total) {
-    el.head.textContent = "共 0 张";
+    el.head.textContent = t("共 0 张", "0 images");
     return;
   }
 
   const matched = String(node.dogkingStatus || "").match(/第\s*(\d+)\s*\//);
   const current = matched ? Number(matched[1]) : 0;
-  el.head.textContent = current ? `共 ${total} 张，当前第 ${current} 张` : `共 ${total} 张`;
+  el.head.textContent = current
+    ? t(`共 ${total} 张，当前第 ${current} 张`, `${total} images, current ${current}`)
+    : t(`共 ${total} 张`, `${total} images`);
 }
 
 /** 重画缩略图网格（每个缩略图右上角有 × 可以移除） */
@@ -783,7 +786,7 @@ function renderImageDrop(node) {
     const x = document.createElement("button");
     x.className = "dk-thumb-x";
     x.textContent = "×";
-    x.title = "移除";
+    x.title = t("移除", "Remove");
     x.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -832,7 +835,7 @@ async function uploadImageFiles(node, files) {
 
   for (let i = 0; i < list.length; i += 1) {
     const file = list[i];
-    el.head.textContent = `上传中 ${i + 1}/${list.length} …`;
+    el.head.textContent = t(`上传中 ${i + 1}/${list.length} …`, `Uploading ${i + 1}/${list.length} ...`);
     try {
       const form = new FormData();
       form.append("image", file);
@@ -846,7 +849,7 @@ async function uploadImageFiles(node, files) {
       }
     } catch (err) {
       console.warn("[dogking-tools] 上传失败", file?.name, err);
-      node.dogkingUploadError = `上传 ${file?.name || "图片"} 失败：${err}`;
+      node.dogkingUploadError = t(`上传 ${file?.name || "图片"} 失败：${err}`, `Failed to upload ${file?.name || "image"}: ${err}`);
     }
   }
 

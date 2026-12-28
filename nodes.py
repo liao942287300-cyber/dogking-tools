@@ -127,9 +127,21 @@ def set_index_all(node, index):
 
 # ---------------------------------------------------------------- 文件解析
 
+def _clean_path_string(path):
+    """清理用户输入里的 BOM / 零宽字符 / 首尾引号 / 全角冒号。"""
+    if not isinstance(path, str):
+        path = ""
+    path = (path or "").strip()
+    for ch in ("\ufeff", "\u200b", "\u200c", "\u200d", "\u2060"):
+        path = path.replace(ch, "")
+    for ch in ('"', "'", "“", "”", "‘", "’", "「", "」"):
+        path = path.strip(ch)
+    return path.replace("：", ":").strip()
+
+
 def _resolve_path(path):
     """
-    把用户填的路径解析成真实路径。
+    把用户填的路径解析成真实路径（图片文件夹/手动拖图等旧功能用）。
 
     常见脏输入（都会让 os.path.isabs 判错、被当成相对路径拼到 input 下）：
       · 从别处复制带首尾引号
@@ -139,30 +151,12 @@ def _resolve_path(path):
 
     绝对路径（有盘符 / UNC）原样用，其余按 ComfyUI 的 input 目录解析。
     """
-    # 非字符串（前端传了数字 / 对象 / 数组 / 布尔）一律当空处理。
-    # 否则下面 (path or "").strip() 会抛 AttributeError，接口直接 500：
-    # /list_images 的 folder、/count 的 path 都是从这里过的。
-    if not isinstance(path, str):
-        path = ""
-
     raw = path
-    path = (path or "").strip()
-
-    # 1. 去掉 BOM 和零宽字符（这些不是空白，strip 处理不了）
-    for ch in ("\ufeff", "\u200b", "\u200c", "\u200d", "\u2060"):
-        path = path.replace(ch, "")
-
-    # 2. 剥掉各种引号（可能粘在两头）
-    for ch in ('"', "'", "“", "”", "‘", "’", "「", "」"):
-        path = path.strip(ch)
-
-    # 3. 全角冒号 → 半角（中文输入法很容易打错）
-    path = path.replace("：", ":").strip()
-
+    path = _clean_path_string(path)
     if not path:
         return ""
 
-    # 4. 有盘符（C:\ / C:/）或 UNC（\\server）→ 绝对路径，直接用
+    # 有盘符（C:\ / C:/）或 UNC（\\server）→ 绝对路径，直接用
     if re.match(r"^[A-Za-z]:[\\/]", path) or path.startswith("\\\\") or path.startswith("//"):
         real = os.path.normpath(path)
     elif path.startswith("\\") or path.startswith("/"):
@@ -179,9 +173,67 @@ def _resolve_path(path):
     return real
 
 
+# 提示词文件只允许从 ComfyUI input 目录读取（禁止盘符 / UNC / 根路径 / .. 越狱）。
+# 注册审核要求：共享工作流不能通过提示词路径读取主机任意文件，Windows 上尤其不能
+# 用 UNC 路径触发凭据连接。测试里可以覆盖 _INPUT_ROOT_OVERRIDE。
+_INPUT_ROOT_OVERRIDE = None
+_PROMPT_EXTS = {".txt", ".csv"}
+
+
+def _input_directory():
+    if _INPUT_ROOT_OVERRIDE:
+        return os.path.realpath(_INPUT_ROOT_OVERRIDE)
+    try:
+        import folder_paths
+        return os.path.realpath(folder_paths.get_input_directory())
+    except Exception:
+        return os.path.realpath(os.path.join(os.getcwd(), "input"))
+
+
+def _resolve_input_file(path):
+    """
+    严格解析提示词文件路径：必须是 ComfyUI input 目录内的相对路径。
+
+    @returns {(str|None, str|None)} 真实绝对路径 / 错误信息（不包含用户路径和 OS 错误）
+    """
+    cleaned = _clean_path_string(path)
+    if not cleaned:
+        return None, "请先选择提示词文件"
+
+    # 明确拒绝盘符、UNC、根锚定路径和 Windows 设备路径（必须在拼路径前做字符串检查）
+    if (
+        "\x00" in cleaned
+        or ":" in cleaned
+        or cleaned.startswith(("/", "\\"))
+        or re.match(r"^[A-Za-z]:", cleaned)
+    ):
+        return None, "只允许读取 input 目录内的相对路径"
+
+    # 统一分隔符并拒绝 .. 组件（防止越出 input 目录）
+    parts = [p for p in re.split(r"[\\/]+", cleaned) if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        return None, "只允许读取 input 目录内的相对路径"
+
+    rel = os.path.join(*parts)
+    if os.path.splitext(rel)[1].lower() not in _PROMPT_EXTS:
+        return None, "只支持 txt / csv 提示词文件"
+
+    root = _input_directory()
+    real = os.path.realpath(os.path.join(root, rel))
+    try:
+        inside = os.path.commonpath([
+            os.path.normcase(root), os.path.normcase(real)
+        ]) == os.path.normcase(root)
+    except ValueError:
+        inside = False
+    if not inside:
+        return None, "只允许读取 input 目录内的相对路径"
+    return real, None
+
+
 def read_prompts(path):
     """
-    读取 txt / csv 提示词文件。
+    读取 txt / csv 提示词文件（仅限 ComfyUI input 目录内）。
 
     txt：一行一条，空行跳过。
     csv：优先按表头找「提示词 / positive / prompt」列，找不到就用第 3 列
@@ -189,17 +241,18 @@ def read_prompts(path):
 
     @returns {(list[str], str|None)} 行列表 / 错误信息
     """
-    real = _resolve_path(path)
-    if not real:
-        return [], "请先选择提示词文件"
+    real, path_err = _resolve_input_file(path)
+    if path_err:
+        return [], path_err
     if not os.path.isfile(real):
-        return [], f"文件不存在：{real}"
+        return [], "文件不存在或不可访问"
 
     try:
         with open(real, "r", encoding="utf-8-sig", errors="replace") as f:
             raw = f.read()
-    except Exception as e:
-        return [], f"读取失败：{e}"
+    except Exception:
+        # 不暴露 OS 错误文本（可能带主机路径）
+        return [], "无法读取提示词文件"
 
     if not raw.strip():
         return [], "文件是空的"
@@ -268,7 +321,7 @@ class DogkingPromptLoader:
                 "文件路径": ("STRING", {
                     "default": "",
                     "multiline": False,
-                    "tooltip": "txt / csv 的完整路径，也可以用右侧「选择文件」按钮挑",
+                    "tooltip": "txt / csv 提示词文件在 ComfyUI input 目录内的相对路径；用右侧「选择文件」按钮选文件会自动复制进 input/dogking-tools/prompts",
                 }),
                 "模式": (MODES, {
                     "default": MODE_ALL,

@@ -1,0 +1,954 @@
+{
+  "DogkingPromptLoader": {
+    "display_name": "Prompt Batch Loader (dogking-tools)",
+    "inputs": {
+      "文件路径": {
+        "name": "Prompt File (relative to input)",
+        "tooltip": "Relative path of a .txt / .csv prompt file inside the ComfyUI input directory. The Select File button copies the chosen file into input/dogking-tools/prompts automatically."
+      },
+      "模式": {
+        "name": "Mode",
+        "tooltip": "All Lines: output every line from start to finish; Line Range: only the selected range; Single Line: always output one fixed line.",
+        "options": {
+          "全部生成": "All Lines",
+          "范围选取": "Line Range",
+          "编号选择": "Single Line"
+        }
+      },
+      "起始行": {
+        "name": "Start Line",
+        "tooltip": "Only used in Line Range mode."
+      },
+      "结束行": {
+        "name": "End Line",
+        "tooltip": "Only used in Line Range mode. 0 means the last line."
+      },
+      "编号": {
+        "name": "Line Index",
+        "tooltip": "Only used in Single Line mode."
+      },
+      "自动连续": {
+        "name": "Auto Continue",
+        "tooltip": "When enabled, automatically queues the next line after each generated image until the whole range finishes."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Prompt"
+      },
+      "1": {
+        "name": "Current Line"
+      },
+      "2": {
+        "name": "Total Lines"
+      },
+      "3": {
+        "name": "Status"
+      }
+    }
+  },
+  "DogkingImageLoader": {
+    "display_name": "Image Batch Loader (dogking-tools)",
+    "inputs": {
+      "文件夹路径": {
+        "name": "Image Folder",
+        "tooltip": "Full path to the image folder, or use the Select Folder button below."
+      },
+      "排序方式": {
+        "name": "Sort Order",
+        "tooltip": "Numeric Asc sorts img2 before img10 (natural sort); Alphabetic Asc sorts filenames a-z.",
+        "options": {
+          "数字升序": "Numeric Asc",
+          "字母升序": "Alphabetic Asc"
+        }
+      },
+      "模式": {
+        "name": "Mode",
+        "tooltip": "All: run from first to last image; Range: only the selected index range.",
+        "options": {
+          "全部模式": "All",
+          "范围模式": "Range"
+        }
+      },
+      "起始序号": {
+        "name": "Start Index",
+        "tooltip": "Only used in Range mode."
+      },
+      "结束序号": {
+        "name": "End Index",
+        "tooltip": "Only used in Range mode. 0 means the last image."
+      },
+      "自动连续": {
+        "name": "Auto Continue",
+        "tooltip": "When enabled, automatically queues the next image after each image until the whole range finishes."
+      },
+      "手动列表": {
+        "name": "Manual List",
+        "tooltip": "Written automatically by the drag-and-drop area; no need to edit manually."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Image"
+      },
+      "1": {
+        "name": "Current Index"
+      },
+      "2": {
+        "name": "Total Count"
+      },
+      "3": {
+        "name": "Status"
+      }
+    }
+  },
+  "DogkingRippleUpscale": {
+    "display_name": "Ripple Upscale (dogking-tools)",
+    "description": "Upscales a Ripple Clip ripple to the second-pass size: canvas width/height are rounded up to a multiple of 32, frames and geometry are scaled together, and Ripple Apply builds latents and keyframes at the enlarged size. The Mode switch selects scale factor or target megapixels and shows only the relevant parameter. Note memory use: 2x scale means 4x pixels, and long windows (300+ frames) can use a lot of RAM.",
+    "inputs": {
+      "ripple": {
+        "name": "ripple"
+      },
+      "模式": {
+        "name": "Mode",
+        "tooltip": "By Scale: canvas x scale factor; By Target Megapixels: computed from target megapixels and aspect ratio (same formula as the second-pass workflow).",
+        "options": {
+          "按倍数": "By Scale",
+          "按二采像素": "By Target Megapixels"
+        }
+      },
+      "放大倍数": {
+        "name": "Scale Factor",
+        "tooltip": "Canvas width and height are multiplied by this factor and rounded up to a multiple of 32."
+      },
+      "目标百万像素": {
+        "name": "Target Megapixels",
+        "tooltip": "Second-pass target: ceil(sqrt(megapixels*1e6*width/height)/32)*32, matching the second-pass workflow formula."
+      },
+      "放大算法": {
+        "name": "Upscale Method"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "ripple",
+        "tooltip": "Upscaled ripple; connect to Ripple Apply."
+      },
+      "1": {
+        "name": "Preview",
+        "tooltip": "Upscaled window frames (including model padding)."
+      },
+      "2": {
+        "name": "Width",
+        "tooltip": "Upscaled canvas width, a multiple of 32."
+      },
+      "3": {
+        "name": "Height",
+        "tooltip": "Upscaled canvas height, a multiple of 32."
+      }
+    }
+  },
+  "DogkingPVPick": {
+    "display_name": "PromptVault Image + Prompt (dogking-tools)",
+    "inputs": {
+      "服务地址": {
+        "name": "Service URL",
+        "tooltip": "Leave empty to auto-discover (tries ports 8765-8775). Or enter 127.0.0.1:8766 to force a server."
+      },
+      "分类": {
+        "name": "Category",
+        "tooltip": "Top-level category; All = no filter.",
+        "options": {
+          "全部": "All",
+          "风格": "Style",
+          "主体": "Subject",
+          "场景": "Scene"
+        }
+      },
+      "二级分类": {
+        "name": "Subcategory",
+        "tooltip": "Subcategory (leaf names only); narrows automatically after choosing a top-level category.",
+        "options": {
+          "全部": "All",
+          "写实摄影": "Photography",
+          "动漫": "Anime",
+          "油画": "Oil Painting",
+          "水彩": "Watercolor",
+          "像素": "Pixel Art",
+          "赛博朋克": "Cyberpunk",
+          "水墨": "Ink Wash",
+          "女性": "Female",
+          "男性": "Male",
+          "建筑": "Architecture",
+          "地景": "Landscape",
+          "物品道具": "Props",
+          "机械载具": "Vehicles",
+          "室内": "Interior",
+          "街道": "Street",
+          "自然荒野": "Wilderness",
+          "幻想世界": "Fantasy",
+          "太空": "Space",
+          "水下": "Underwater"
+        }
+      },
+      "选择模式": {
+        "name": "Selection Mode",
+        "tooltip": "Single: click one image to confirm; Multi Select: click multiple images, Shift selects a range; Random Multi: pick randomly from the current filter.",
+        "options": {
+          "单选": "Single",
+          "批量选": "Multi Select",
+          "随机多选": "Random Multi"
+        }
+      },
+      "输出方式": {
+        "name": "Output Mode",
+        "tooltip": "Queued: output one image per queue run; All At Once: output the whole batch at once (up to 32 images).",
+        "options": {
+          "一次性全部输出": "All At Once",
+          "排队输出": "Queued"
+        }
+      },
+      "随机数量": {
+        "name": "Random Count",
+        "tooltip": "Only used in Random Multi mode."
+      },
+      "自动连续": {
+        "name": "Auto Continue",
+        "tooltip": "In Queued mode, automatically queues the next run after each image."
+      },
+      "已选": {
+        "name": "Selected",
+        "tooltip": "Selected list (JSON, saved with the workflow; do not edit manually)."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Image"
+      },
+      "1": {
+        "name": "Prompt"
+      }
+    }
+  },
+  "DogkingPVVault": {
+    "display_name": "PromptVault Library (dogking-tools)",
+    "inputs": {
+      "服务地址": {
+        "name": "Service URL",
+        "tooltip": "Leave empty to auto-discover (tries ports 8765-8775). Or enter 127.0.0.1:8766 to force a server."
+      },
+      "数据源": {
+        "name": "Data Source",
+        "tooltip": "LoRA triggers / edit instructions / LLM system prompt.",
+        "options": {
+          "LORA触发词": "LoRA Triggers",
+          "编辑指令": "Edit Instructions",
+          "LLM系统提示词": "LLM System Prompt"
+        }
+      },
+      "已选": {
+        "name": "Selected",
+        "tooltip": "Selected entries (JSON, saved with the workflow; do not edit manually)."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Content"
+      }
+    }
+  },
+  "DogkingPVAsset": {
+    "display_name": "PromptVault Asset Image (dogking-tools)",
+    "inputs": {
+      "服务地址": {
+        "name": "Service URL",
+        "tooltip": "Leave empty to auto-discover (tries ports 8765-8775). Or enter 127.0.0.1:8766 to force a server."
+      },
+      "项目": {
+        "name": "Project",
+        "tooltip": "Asset project; Unassigned = assets without a project.",
+        "options": {
+          "全部": "All",
+          "AI拟人": "AI Anthropomorphic",
+          "凡人": "Mortal",
+          "星穹铁道": "Honkai: Star Rail",
+          "未分项目": "Unassigned"
+        }
+      },
+      "分类": {
+        "name": "Category",
+        "tooltip": "Asset category; All = no filter.",
+        "options": {
+          "全部": "All",
+          "人物设计图": "Character Design",
+          "场景资产图": "Scene Asset",
+          "角色四视图": "Character Turnaround"
+        }
+      },
+      "短边尺寸": {
+        "name": "Short Edge Size",
+        "tooltip": "0 = original size; default 1024 resizes the short edge to 1024 and keeps aspect ratio (no crop, no distortion)."
+      },
+      "已选": {
+        "name": "Selected",
+        "tooltip": "Selected assets (JSON, saved with the workflow; do not edit manually)."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Image"
+      }
+    }
+  },
+  "DogkingPVAssets": {
+    "display_name": "PromptVault Asset Picker (dogking-tools)",
+    "inputs": {
+      "服务地址": {
+        "name": "Service URL",
+        "tooltip": "Leave empty to auto-discover (tries ports 8765-8775). Or enter 127.0.0.1:8766 to force a server."
+      },
+      "项目": {
+        "name": "Project",
+        "tooltip": "Asset project; Unassigned = assets without a project.",
+        "options": {
+          "全部": "All",
+          "AI拟人": "AI Anthropomorphic",
+          "凡人": "Mortal",
+          "星穹铁道": "Honkai: Star Rail",
+          "未分项目": "Unassigned"
+        }
+      },
+      "分类": {
+        "name": "Category",
+        "tooltip": "Asset category; All = no filter.",
+        "options": {
+          "全部": "All",
+          "人物设计图": "Character Design",
+          "场景资产图": "Scene Asset",
+          "角色四视图": "Character Turnaround"
+        }
+      },
+      "短边尺寸": {
+        "name": "Short Edge Size",
+        "tooltip": "0 = original size; default 1024 resizes the short edge to 1024 and keeps aspect ratio (no crop, no distortion)."
+      },
+      "已选": {
+        "name": "Selected",
+        "tooltip": "Selected assets (JSON, saved with the workflow; do not edit manually)."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Image 1"
+      },
+      "1": {
+        "name": "Image 2"
+      },
+      "2": {
+        "name": "Image 3"
+      },
+      "3": {
+        "name": "Image 4"
+      },
+      "4": {
+        "name": "Image 5"
+      },
+      "5": {
+        "name": "Image 6"
+      },
+      "6": {
+        "name": "Image 7"
+      },
+      "7": {
+        "name": "Image 8"
+      },
+      "8": {
+        "name": "Image 9"
+      }
+    }
+  },
+  "DogkingPVMetaStamp": {
+    "display_name": "Prompt to PNG Metadata (dogking-tools)",
+    "inputs": {
+      "图片": {
+        "name": "Image",
+        "tooltip": "Image to stamp metadata into; passed through unchanged (same size and pixels)."
+      },
+      "正向提示词": {
+        "name": "Positive Prompt",
+        "tooltip": "Connect an upstream STRING output; written into the PNG parameters chunk."
+      },
+      "负向提示词": {
+        "name": "Negative Prompt",
+        "tooltip": "Connect an upstream STRING output; written as a Negative prompt line. Leave disconnected to omit negatives."
+      },
+      "文件名前缀": {
+        "name": "Filename Prefix",
+        "tooltip": "Saved under ComfyUI output/ with an automatic _00001_ counter; supports subfolder/name."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Image"
+      }
+    }
+  },
+  "DogkingAudioSplit": {
+    "display_name": "H3 Audio Split for Digital Human (dogking-tools)",
+    "description": "Split an audio track on a waveform and give each segment its own prompt (overrides the global prompt) and optional reference images (override global references). Supports single-segment and sequential output modes with auto-continue.",
+    "inputs": {
+      "分段数据": {
+        "name": "Segment Data",
+        "tooltip": "Internal field: {segments:[{start,end,prompt}]} generated by the panel; do not edit manually."
+      },
+      "全局提示词": {
+        "name": "Global Prompt",
+        "tooltip": "Prompt shared by all segments; a segment-specific prompt overrides it."
+      },
+      "输出模式": {
+        "name": "Output Mode",
+        "tooltip": "Single = only output Current Segment; Sequential = output the next segment each run and wrap around after the last one.",
+        "options": {
+          "单段": "Single Segment",
+          "顺序": "Sequential"
+        }
+      },
+      "当前段": {
+        "name": "Current Segment",
+        "tooltip": "Used in Single mode; ignored in Sequential mode."
+      },
+      "自动连续": {
+        "name": "Auto Continue",
+        "tooltip": "In Sequential mode, automatically queues the next segment after each segment until all segments finish."
+      },
+      "文件路径": {
+        "name": "Prompt File (relative to input)",
+        "tooltip": "Local audio file; when the Audio input is connected, the input takes priority."
+      },
+      "续接帧数": {
+        "name": "Continuation Frames",
+        "tooltip": "Continuation frame count - the single number used across the whole chain (24fps). It controls: 1) how many tail frames of the previous segment are used as guides; 2) how many leading frames are trimmed from the picture; 3) how many extra frames are carried in audio. Automatically aligned to 17k+5 (5 / 22 / 39 / 56...). Default 0 = no continuation. Use 39 for the 39-frame workflow."
+      },
+      "比例": {
+        "name": "Aspect Ratio",
+        "tooltip": "First-pass / second-pass aspect ratio; switching filters the Second-Pass MP options for that ratio."
+      },
+      "放大倍率": {
+        "name": "Scale",
+        "tooltip": "1.5x or 2x; at 1.5x first-pass edges are multiples of 64 and second-pass edges are multiples of 32."
+      },
+      "二采MP挡位": {
+        "name": "Second-Pass MP",
+        "tooltip": "Second-pass megapixel presets filtered by the current scale and aspect ratio; see the Resolution Info output for exact dimensions."
+      },
+      "参考图数据": {
+        "name": "Reference Image Data",
+        "tooltip": "Internal field: {short:1024, images:[paths...]} generated by the panel; do not edit manually."
+      },
+      "音频": {
+        "name": "Audio",
+        "tooltip": "Upstream audio; when connected, it is used and File Path is ignored."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Audio"
+      },
+      "1": {
+        "name": "Prompt"
+      },
+      "2": {
+        "name": "Segment Index"
+      },
+      "3": {
+        "name": "Segment Count"
+      },
+      "4": {
+        "name": "Segment Duration"
+      },
+      "5": {
+        "name": "Selected Audio"
+      },
+      "6": {
+        "name": "Target Length"
+      },
+      "7": {
+        "name": "Valid Frames"
+      },
+      "8": {
+        "name": "Trim Start"
+      },
+      "9": {
+        "name": "Audio Start"
+      },
+      "10": {
+        "name": "Continuation Frames"
+      },
+      "11": {
+        "name": "Has Previous"
+      },
+      "12": {
+        "name": "First-Pass Width"
+      },
+      "13": {
+        "name": "First-Pass Height"
+      },
+      "14": {
+        "name": "Second-Pass Width"
+      },
+      "15": {
+        "name": "Second-Pass Height"
+      },
+      "16": {
+        "name": "Resolution Info"
+      },
+      "17": {
+        "name": "Image 1"
+      },
+      "18": {
+        "name": "Image 2"
+      },
+      "19": {
+        "name": "Image 3"
+      },
+      "20": {
+        "name": "Image 4"
+      },
+      "21": {
+        "name": "Image 5"
+      },
+      "22": {
+        "name": "Image 6"
+      }
+    }
+  },
+  "DogkingVideoConcat": {
+    "display_name": "H3 Segment Video Concat (dogking-tools)",
+    "description": "Each segment is rendered to a temporary folder; after the last segment, the segments are concatenated into one mp4 (optionally with the full audio track). Connect Segment Index / Segment Count from the H3 Audio Split node.",
+    "inputs": {
+      "图像": {
+        "name": "Images",
+        "tooltip": "Frame batch generated for this segment."
+      },
+      "段序号": {
+        "name": "Segment Index",
+        "tooltip": "Connect Segment Index from H3 Audio Split."
+      },
+      "段数": {
+        "name": "Segment Count",
+        "tooltip": "Connect Segment Count from H3 Audio Split: total segment count in Sequential mode."
+      },
+      "fps": {
+        "name": "fps",
+        "tooltip": "Generation frame rate; must match the model's actual frame rate or audio/video will drift."
+      },
+      "任务名": {
+        "name": "Task Name",
+        "tooltip": "Segments with the same Task Name share one temporary folder; change the name for a new project."
+      },
+      "音频": {
+        "name": "Audio",
+        "tooltip": "Full audio track (not a single segment), muxed into the final mp4; leave disconnected for silent video."
+      },
+      "开始时清空旧片段": {
+        "name": "Clear Old Segments at Start",
+        "tooltip": "Before segment 1, clear old segments for this task so leftovers from a previous run cannot mix in. Works independently of Keep Segments After Merge (that controls the end, this controls the start)."
+      },
+      "合并后保留片段": {
+        "name": "Keep Segments After Merge",
+        "tooltip": "Keep temporary segments after the last segment is merged (useful when debugging seams)."
+      },
+      "段音频": {
+        "name": "Segment Audio",
+        "tooltip": "Audio slice for this segment; when connected each seg_xxxx.mp4 carries its own audio. If not connected only preview audio is affected; final video still uses the full Audio track."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Video Path"
+      },
+      "1": {
+        "name": "Done"
+      },
+      "2": {
+        "name": "Total Frames"
+      }
+    }
+  },
+  "DogkingPrevSegmentFrames": {
+    "display_name": "H3 Previous Segment Frames (dogking-tools)",
+    "description": "Reads the last few frames of the previous finished segment as the continuation guide image. Segment index is decremented automatically; segment 1 returns placeholder frames and Has Previous = False.",
+    "inputs": {
+      "段序号": {
+        "name": "Segment Index",
+        "tooltip": "Connect Segment Index from H3 Audio Split; reads segment (index - 1)."
+      },
+      "任务名": {
+        "name": "Task Name",
+        "tooltip": "Must match the Task Name in H3 Segment Video Concat or the segment folder cannot be found."
+      },
+      "取末帧数": {
+        "name": "Tail Frames",
+        "tooltip": "H3 guide clips only accept 5, 22, 39, 56... (17k+5) frames. Other values are rounded down (17 uses 5). Usually set to 5; longer guides also require changing the deduplication crop length (see README)."
+      },
+      "片段根目录": {
+        "name": "Segments Root Folder",
+        "tooltip": "Empty = ComfyUI output/dogking_concat; otherwise the root folder containing per-task subfolders."
+      },
+      "缺段时": {
+        "name": "Missing Segment Behavior",
+        "tooltip": "Only applies from segment 2 onward when the previous segment file is missing. Black Placeholder: skip the guide and continue; Raise Error: stop to avoid producing a video with a missing segment. Segment 1 and Single mode are unaffected.",
+        "options": {
+          "黑帧占位": "Black Placeholder",
+          "报错": "Raise Error"
+        }
+      },
+      "段数": {
+        "name": "Segment Count",
+        "tooltip": "Connect Segment Count from H3 Audio Split. 1 (Single segment mode) forces continuation off because the existing seg file belongs to an earlier run. 0 = do not check."
+      },
+      "启用续接": {
+        "name": "Enable Continuation",
+        "tooltip": "Connect the Gating Boolean output from H3 Reference Video Subject Replace. False = output placeholder frames without reading the previous segment."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Tail Frames"
+      },
+      "1": {
+        "name": "Has Previous"
+      },
+      "2": {
+        "name": "Source"
+      },
+      "3": {
+        "name": "Frame Count"
+      }
+    }
+  },
+  "DogkingMatchAspectSize": {
+    "display_name": "H3 Match Aspect Size (dogking-tools)",
+    "description": "Computes target width/height with the same aspect ratio and multiples of 32 from the source size.",
+    "inputs": {
+      "源宽度": {
+        "name": "Source Width",
+        "tooltip": "Width from the generation stage (first-pass output width); updates automatically when aspect ratio changes."
+      },
+      "源高度": {
+        "name": "Source Height",
+        "tooltip": "Height from the generation stage."
+      },
+      "目标像素_百万": {
+        "name": "Target Megapixels",
+        "tooltip": "Desired final output megapixels; affects candidate selection only, not aspect ratio."
+      },
+      "最大比例误差(%)": {
+        "name": "Max Aspect Error (%)",
+        "tooltip": "Percentage: 0.5 allows 0.5% error (not 50%). Approximate candidates are first filtered to 32-grid sizes within this error, then the closest pixel count to the target is chosen. If no candidate exists, strict sizes are used (zero error, but only 32p*k x 32q*k sizes, so pixel count may jump a lot)."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Width"
+      },
+      "1": {
+        "name": "Height"
+      },
+      "2": {
+        "name": "Info"
+      }
+    }
+  },
+  "DogkingManagerCleanup": {
+    "display_name": "Unload Models / Clear Cache (dogking-tools)",
+    "description": "Same as the two ComfyUI Manager cleanup buttons: Unload Models only unloads models; Unload Models + Clear Node Cache also clears node execution caches and frees VRAM/RAM.",
+    "inputs": {
+      "模式": {
+        "name": "Mode",
+        "tooltip": "Unload Models = first Manager button; Unload Models + Clear Node Cache = second Manager button (also clears execution node cache).",
+        "options": {
+          "卸载模型": "Unload Models",
+          "释放模型与节点缓存": "Unload Models + Clear Node Cache"
+        }
+      },
+      "触发输入": {
+        "name": "Trigger Input",
+        "tooltip": "Connect any tail-end output so this node runs at the end of the prompt; the actual cleanup runs after the current prompt finishes."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Report"
+      }
+    }
+  },
+  "DogkingVideoSplit": {
+    "display_name": "H3 Reference Video Subject Replace (dogking-tools)",
+    "description": "Reference video subject replacement: load a source video, drag cut points, set prompts and up to 6 reference images per segment, or import pre-cut clips and a segment prompt file. Outputs reference video frames, reference audio, 6 image slots and a frame ledger; includes first-pass canvas calculation (aspect ratio + target megapixels, default 0.7M, aligned to 32), independent reference-video decode pixel limit, and reference short-edge limit (default 960). Sequential mode supports auto-continue. The Continuation switch gates the previous-segment frame node; second-pass megapixels is passed through as FLOAT.",
+    "inputs": {
+      "视频路径": {
+        "name": "Video Path",
+        "tooltip": "Full path to the source video, or a filename inside ComfyUI/input; may be left empty when using Import Segmented Videos only."
+      },
+      "输出模式": {
+        "name": "Output Mode",
+        "tooltip": "Single = only output Current Segment; Sequential = output the next segment each run and wrap around after the last one (changing cut points resets progress).",
+        "options": {
+          "单段": "Single Segment",
+          "顺序": "Sequential"
+        }
+      },
+      "自动连续": {
+        "name": "Auto Continue",
+        "tooltip": "In Sequential mode, automatically queues the next segment after each segment until all segments finish; the panel buttons jump back to segment 1 or jump to a segment."
+      },
+      "当前段": {
+        "name": "Current Segment",
+        "tooltip": "Used in Single mode; ignored in Sequential mode."
+      },
+      "续接开关": {
+        "name": "Continuation Switch",
+        "tooltip": "On = use tail frames from the previous segment for continuation; when off, Continuation Frames is hidden and the gating output is False."
+      },
+      "续接帧数": {
+        "name": "Continuation Frames",
+        "tooltip": "Overlap frames between segments (24fps). Automatically aligned to 17k+5 (5 / 22 / 39...). 0 = no continuation."
+      },
+      "画面比例": {
+        "name": "Aspect Ratio",
+        "tooltip": "Source Aspect Ratio follows the input video; or fix 1:1 / 16:9 / 9:16 etc. Width and height are aligned to 32.",
+        "options": {
+          "源视频比例": "Source Aspect Ratio"
+        }
+      },
+      "一采像素": {
+        "name": "First-Pass Megapixels",
+        "tooltip": "First-pass target megapixels for the generation canvas; width and height are aligned to 32. This is the generation size, not the reference-video decode size (see Reference Video Megapixels). Default 0.7M; 9:16 is about 608x1088 and 1:1 is about 832x832."
+      },
+      "分段数据": {
+        "name": "Segment Data",
+        "tooltip": "Internal field: cut points / per-segment prompts / per-segment reference images written by the panel."
+      },
+      "参考图数据": {
+        "name": "Reference Image Data",
+        "tooltip": "Internal field: {short:1024, images:[paths...]}."
+      },
+      "全局提示词": {
+        "name": "Global Prompt",
+        "tooltip": "Internal field: panel global prompt; per-segment prompts override it."
+      },
+      "二采像素": {
+        "name": "Second-Pass Megapixels",
+        "tooltip": "Second-pass target megapixels. 0.00 = no upscale and reuse the first-pass size; passed through unchanged."
+      },
+      "分段视频数据": {
+        "name": "Segment Videos Data",
+        "tooltip": "Internal field: list of clips from Import Segmented Videos ({videos:[...]})."
+      },
+      "参考短边": {
+        "name": "Reference Short Edge",
+        "tooltip": "Short-edge pixel size for reference images 1-6: short edge resized to this value, long edge keeps aspect ratio; 0 = original. Default 960."
+      },
+      "参考视频像素": {
+        "name": "Reference Video Megapixels",
+        "tooltip": "Target megapixels for decoded reference video frames, independent of the first-pass canvas; 0 = follow First-Pass Megapixels with no extra limit. Width/height aligned to 32."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Audio"
+      },
+      "1": {
+        "name": "Prompt"
+      },
+      "2": {
+        "name": "Segment Index"
+      },
+      "3": {
+        "name": "Segment Count"
+      },
+      "4": {
+        "name": "Segment Duration"
+      },
+      "5": {
+        "name": "Selected Audio"
+      },
+      "6": {
+        "name": "Target Length"
+      },
+      "7": {
+        "name": "Valid Frames"
+      },
+      "8": {
+        "name": "Trim Start"
+      },
+      "9": {
+        "name": "Audio Start"
+      },
+      "10": {
+        "name": "Continuation Frames"
+      },
+      "11": {
+        "name": "Reference Video Frames"
+      },
+      "12": {
+        "name": "First-Pass Width"
+      },
+      "13": {
+        "name": "First-Pass Height"
+      },
+      "14": {
+        "name": "Second-Pass Megapixels"
+      },
+      "15": {
+        "name": "Gating Boolean"
+      },
+      "16": {
+        "name": "Image 1"
+      },
+      "17": {
+        "name": "Image 2"
+      },
+      "18": {
+        "name": "Image 3"
+      },
+      "19": {
+        "name": "Image 4"
+      },
+      "20": {
+        "name": "Image 5"
+      },
+      "21": {
+        "name": "Image 6"
+      }
+    }
+  },
+  "DogkingH3RefHub": {
+    "display_name": "H3 Reference Hub (dogking-tools)",
+    "description": "H3 all-in-one reference hub: first-pass resolution (aspect / megapixels / alignment), second-pass output megapixels, reference short edge, video duration/frame count, and prompt, plus 9 reference image slots, 3 reference audio slots, 1 reference video slot and 1 continuation video slot. Every slot has an independent enable switch (disabled outputs None). Continuation video can take the last 5 / 22 / 39 frames with an independent switch. The node has a single Reference Bundle output; connect it to H3 Output Splitter to expand 20 base outputs + 1 VIDEO with audio + continuation frame / frame count / continuation flag.",
+    "inputs": {
+      "提示词": {
+        "name": "Prompt",
+        "tooltip": "Connect directly to MiniMaxH3ReferenceToVideo prompt; <Picture i> / <Video k> / <Audio j> are numbered by enabled order."
+      },
+      "画面比例": {
+        "name": "Aspect Ratio",
+        "tooltip": "First-pass aspect ratio; first-pass width/height follow it, and second-pass scales from the actual first-pass aspect ratio."
+      },
+      "一采像素": {
+        "name": "First-Pass Megapixels",
+        "tooltip": "First-pass target megapixels, measured in 1024*1024 units, matching the official ResolutionSelector. Default 0.6."
+      },
+      "对齐倍数": {
+        "name": "Alignment Multiple",
+        "tooltip": "First-pass width/height alignment multiple (official ResolutionSelector multiple). Default 32."
+      },
+      "二采像素": {
+        "name": "Second-Pass Megapixels",
+        "tooltip": "Final output megapixels; computes second-pass width/height as multiples of 32. 0 = no upscale and second-pass reuses first-pass size."
+      },
+      "参考短边": {
+        "name": "Reference Short Edge",
+        "tooltip": "Resizes the short edge of reference images in the 9 slots to this pixel size and keeps aspect ratio; can upscale or downscale. 0 = no limit. Default 928."
+      },
+      "视频时长": {
+        "name": "Video Duration (s)",
+        "tooltip": "Generated video duration in seconds, converted to frame count at 24fps aligned to 17k+5 (e.g. 10s -> 243 frames)."
+      },
+      "配置数据": {
+        "name": "Config Data",
+        "tooltip": "Internal field: JSON written by the panel for 9 images / 3 audio slots / reference video / continuation video (paths, enable switches, continuation frame count)."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Reference Bundle"
+      }
+    }
+  },
+  "DogkingH3RefHubOut": {
+    "display_name": "H3 Output Splitter (dogking-tools)",
+    "description": "Connects to the single Reference Bundle output of H3 Reference Hub and splits out prompt / first-pass size / second-pass size / frame count / reference images 1-9 / reference audio 1-3 / reference video / video audio, plus a reference video WITH AUDIO VIDEO output, continuation frame IMAGE (last 5/22/39 frames), continuation frame count INT, and continuation BOOLEAN.",
+    "inputs": {
+      "参考包": {
+        "name": "Reference Bundle",
+        "tooltip": "Connect the single output of H3 Reference Hub; this node splits the bundle into 24 outputs (20 base + VIDEO with audio + 3 continuation outputs)."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Prompt"
+      },
+      "1": {
+        "name": "First-Pass Width"
+      },
+      "2": {
+        "name": "First-Pass Height"
+      },
+      "3": {
+        "name": "Second-Pass Width"
+      },
+      "4": {
+        "name": "Second-Pass Height"
+      },
+      "5": {
+        "name": "Frame Count"
+      },
+      "6": {
+        "name": "Reference Image 1"
+      },
+      "7": {
+        "name": "Reference Image 2"
+      },
+      "8": {
+        "name": "Reference Image 3"
+      },
+      "9": {
+        "name": "Reference Image 4"
+      },
+      "10": {
+        "name": "Reference Image 5"
+      },
+      "11": {
+        "name": "Reference Image 6"
+      },
+      "12": {
+        "name": "Reference Image 7"
+      },
+      "13": {
+        "name": "Reference Image 8"
+      },
+      "14": {
+        "name": "Reference Image 9"
+      },
+      "15": {
+        "name": "Reference Audio 1"
+      },
+      "16": {
+        "name": "Reference Audio 2"
+      },
+      "17": {
+        "name": "Reference Audio 3"
+      },
+      "18": {
+        "name": "Reference Video"
+      },
+      "19": {
+        "name": "Video Audio"
+      },
+      "20": {
+        "name": "Reference Video (with audio)"
+      },
+      "21": {
+        "name": "Continuation Frames"
+      },
+      "22": {
+        "name": "Continuation Frames"
+      },
+      "23": {
+        "name": "Should Continue"
+      }
+    }
+  }
+}

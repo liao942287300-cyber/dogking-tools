@@ -61,6 +61,8 @@ git clone https://github.com/liao942287300-cyber/dogking-tools.git
 「选择文件」按钮在 Windows 上用 `ctypes` 直接调系统 `comdlg32.GetOpenFileNameW`，
 **不依赖 tkinter** —— ComfyUI 的 `python_embeded` 是精简版，本身不带 tkinter。
 
+节点界面提供英文 `locales/en/nodeDefs.json` 本地化（ComfyUI 语言为英文时显示英文节点名 / 参数 / 提示 / 下拉选项；中文语言下保持中文），提示词节点前端按钮、弹窗和状态文字按 ComfyUI 语言自动切换中英文。
+
 ---
 
 ## 节点
@@ -71,7 +73,7 @@ git clone https://github.com/liao942287300-cyber/dogking-tools.git
 
 | 参数 | 说明 |
 | --- | --- |
-| **文件路径** | `.txt` 或 `.csv` 的路径。点下方「选择文件」按钮弹系统选择框；也可以直接填。相对路径按 `ComfyUI/input` 解析 |
+| **文件路径** | `.txt` 或 `.csv` 在 `ComfyUI/input` 内的相对路径。点下方「选择文件」按钮弹系统选择框后，会把选中文件自动复制到 `ComfyUI/input/dogking-tools/prompts/` 并回填相对路径（安全限制：节点只读 input 目录内文件，拒绝盘符 / UNC / 根路径 / `..` 越狱） |
 | **模式** | 全部生成 / 范围选取 / 编号选择 |
 | **起始行** | 仅范围模式显示 |
 | **结束行** | 仅范围模式显示，填 `0` 表示到最后一行 |

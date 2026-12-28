@@ -116,17 +116,21 @@ def test_cursor_actually_moves_loader(state, tmp_path):
     """
     path = tmp_path / "p.txt"
     path.write_text("一行\n二行\n三行\n四行\n五行\n", encoding="utf-8")
+    old_root = nodes._INPUT_ROOT_OVERRIDE
+    nodes._INPUT_ROOT_OVERRIDE = str(tmp_path)
+    try:
+        loader = nodes.DogkingPromptLoader()
+        key = "audio-node"
+        loader.load("p.txt", nodes.MODE_ALL, 1, 0, 1, False, unique_id=key)  # 吃掉第 1 行
 
-    loader = nodes.DogkingPromptLoader()
-    key = "audio-node"
-    loader.load(str(path), nodes.MODE_ALL, 1, 0, 1, False, unique_id=key)  # 吃掉第 1 行
-
-    nodes.set_index(key, 2)                                                 # 跳到第 3 行
-    text, line, _total, _status = loader.load(
-        str(path), nodes.MODE_ALL, 1, 0, 1, False, unique_id=key
-    )["result"]
-    assert line == 3
-    assert text == "三行"
+        nodes.set_index(key, 2)                                             # 跳到第 3 行
+        text, line, _total, _status = loader.load(
+            "p.txt", nodes.MODE_ALL, 1, 0, 1, False, unique_id=key
+        )["result"]
+        assert line == 3
+        assert text == "三行"
+    finally:
+        nodes._INPUT_ROOT_OVERRIDE = old_root
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ PromptVault 相关接口分两批：
 import asyncio
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -403,9 +404,49 @@ def _ask_folder_tk():
 
 # ---------------------------------------------------------------- 接口实现
 
+def _import_prompt_file_to_input(path):
+    """
+    把用户通过本地对话框选中的提示词文件复制到 ComfyUI input/dogking-tools/prompts/，
+    返回相对 input 目录的路径。节点只允许读取 input 内的相对路径（见 nodes._resolve_input_file）。
+    """
+    from .nodes import _PROMPT_EXTS, _input_directory
+
+    src = os.path.abspath(path)
+    ext = os.path.splitext(src)[1].lower()
+    if ext not in _PROMPT_EXTS:
+        return "", "Only .txt / .csv prompt files are supported"
+    if not os.path.isfile(src):
+        return "", "Prompt file is not readable"
+
+    base = os.path.basename(src)
+    stem, ext = os.path.splitext(base)
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._") or "prompts"
+    try:
+        digest = hashlib.sha1()
+        with open(src, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 128), b""):
+                digest.update(chunk)
+        tag = digest.hexdigest()[:10]
+    except Exception:
+        return "", "Prompt file is not readable"
+
+    root = _input_directory()
+    dest_dir = os.path.join(root, "dogking-tools", "prompts")
+    dest = os.path.join(dest_dir, f"{stem}-{tag}{ext}")
+    try:
+        os.makedirs(dest_dir, exist_ok=True)
+        if not os.path.isfile(dest):
+            shutil.copyfile(src, dest)
+    except Exception:
+        return "", "Could not copy prompt file into the ComfyUI input folder"
+    rel = os.path.relpath(dest, root).replace("\\", "/")
+    return rel, ""
+
+
 async def select_file(request):
     """
-    弹系统原生文件选择框，返回选中的路径。
+    弹系统原生文件选择框，把选中的 txt / csv 复制到 input/dogking-tools/prompts/
+    并返回相对 input 目录的路径（节点只读取 input 内文件）。
 
     Windows 上放到线程池里跑 —— 实测 GetOpenFileNameW 在子线程也能正常弹窗，
     这样对话框开着的时候 ComfyUI 其他请求（进度、预览）照常响应，不会假死。
@@ -421,9 +462,12 @@ async def select_file(request):
             path = await loop.run_in_executor(None, _ask_file_windows)
         else:
             path = _ask_file_tk()
-        return web.json_response({"path": path or ""})
-    except Exception as e:
-        return web.json_response({"path": "", "error": str(e)})
+        if not path:
+            return web.json_response({"path": ""})
+        rel, error = _import_prompt_file_to_input(path)
+        return web.json_response({"path": rel, "error": error})
+    except Exception:
+        return web.json_response({"path": "", "error": "File dialog failed"})
     finally:
         _dialog_busy.release()
 
@@ -1162,7 +1206,7 @@ async def list_images(request):
 
 
 async def count(request):
-    """返回文件行数，前端用来在节点上显示「共 N 条」。"""
+    """返回文件行数，前端用来在节点上显示「共 N 条」。只读 input 目录内提示词文件，错误不回显路径/OS 文本。"""
     try:
         body = await request.json()
     except Exception:
@@ -1174,7 +1218,12 @@ async def count(request):
     path = body.get("path", "")
 
     from .nodes import count_lines
-    return web.json_response(count_lines(path))
+    payload = count_lines(path)
+    # 对外只返回行数和通用错误（不含路径与系统错误）
+    return web.json_response({
+        "total": int(payload.get("total") or 0),
+        "error": payload.get("error") or None,
+    })
 
 
 async def resolution_presets(request):

@@ -12,6 +12,7 @@ spec.loader.exec_module(nodes)
 # 用临时状态文件，别污染真实 state.json
 tmpdir = tempfile.mkdtemp()
 nodes.STATE_FILE = os.path.join(tmpdir, "state.json")
+nodes._INPUT_ROOT_OVERRIDE = tmpdir
 
 PASS, FAIL = [], []
 
@@ -34,12 +35,14 @@ def run(path, mode, start=1, end=0, index=1, auto=True, node="n1"):
 
 
 # ---------------------------------------------------------------- 准备测试文件
-txt = os.path.join(tmpdir, "p.txt")
-with open(txt, "w", encoding="utf-8") as f:
+txt = "p.txt"
+txt_abs = os.path.join(tmpdir, txt)
+with open(txt_abs, "w", encoding="utf-8") as f:
     f.write("第一行提示词\n第二行提示词\n\n第三行提示词\n第四行提示词\n第五行提示词\n")
 
-csvf = os.path.join(tmpdir, "p.csv")
-with open(csvf, "w", encoding="utf-8-sig") as f:
+csvf = "p.csv"
+csvf_abs = os.path.join(tmpdir, csvf)
+with open(csvf_abs, "w", encoding="utf-8-sig") as f:
     f.write("序号,名称,正向提示词\n1,a,CSV第一行\n2,b,CSV第二行\n3,c,CSV第三行\n")
 
 print("=== 1. txt 解析（空行跳过）===")
@@ -129,7 +132,7 @@ check("换文件后从第 1 行开始", line, 1)
 print("\n=== 13. 错误处理 ===")
 _, line, total, status = run("", nodes.MODE_ALL, node="n11")
 check("空路径提示", status, "请先选择提示词文件")
-_, line, total, status = run("Z:/nope/none.txt", nodes.MODE_ALL, node="n12")
+_, line, total, status = run("missing.txt", nodes.MODE_ALL, node="n12")
 check("文件不存在提示", status.startswith("文件不存在"), True)
 
 print("\n=== 14. 状态持久化 ===")
