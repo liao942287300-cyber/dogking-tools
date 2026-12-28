@@ -9,8 +9,10 @@
  *                缩略图下方显示「原图尺寸 → 短边限制后的尺寸」
  *   · 参考音频 3 槽 + 参考视频 1 槽：点槽位选文件；音频可点左侧按钮试听（波形进度），
  *                视频可点画面试看（带声音、进度条与时间）；带时长 / 采样率 / 波形 / 元信息
+ *   · 续接视频 1 槽：点卡片选文件（可小窗试看），头部带 续接帧数 5 / 22 / 39 三档与续接开关，
+ *                输出视频末尾 N 帧到「续接帧」，供 MiniMaxH3AddGuide 续接
  *   · 每个槽位右上角（音频在行尾）都有自己的独立开关；空槽（未选素材）开关禁用置灰
- *   · 节点没有任何输入口；只有 1 个「参考包」输出口，接 H3 输出聚合节点展开成 20 路
+ *   · 节点没有任何输入口；只有 1 个「参考包」输出口，接 H3 输出聚合节点展开成 24 路
  *
  * 数据怎么存：全部写进后端定义好的隐藏 widget（提示词 / 画面比例 / 一采像素 / 对齐倍数 /
  * 二采像素 / 参考短边 / 视频时长 / 配置数据），workflow JSON 原样保存，不另开存储。
@@ -18,7 +20,7 @@
  * 几条约定（和 dogking-tools 其它节点一致）：
  *   1. DOM 事件 stopPropagation，避免拖输入框把整个节点拖走；keydown 也要拦，不然打字会触发画布快捷键。
  *   2. 拖文件选择框 / 读元数据都是异步的，busy 里做去重，防止连点弹一串请求。
- *   3. 面板高度固定 PANEL_HEIGHT（DOM widget getHeight），绝不写依赖 node.size 的反馈环。
+ *   3. 面板默认横向两区（左参考图大图、右参数与素材），面板高度按实际内容测量，只由宽度推导，不写依赖节点高度的反馈环。
  *   4. 打开工作流时不发任何请求 —— 只有存在路径且 meta 缓存里没有的槽位才去查尺寸。
  */
 
@@ -32,8 +34,28 @@ const NODE_NAME = "DogkingH3RefHub";
 const OUT_NODE_NAME = "DogkingH3RefHubOut";
 const MAX_IMAGES = 9;
 const MAX_AUDIOS = 3;
-const PANEL_HEIGHT = 1030;
-const PANEL_WIDTH = 600;
+const PANEL_HEIGHT = 1132;       // 回退高度；实际面板高度由 applyResponsiveLayout 按内容实测
+const PANEL_WIDTH = 1120;        // 默认/最小节点宽度：横向两区（左参考图大图 3×3，右参数与素材），不挤成竖排
+const BASE_THUMB_H = 96;
+const THUMB_MIN_H = 120;
+const THUMB_MAX_H = 220;
+const THUMB_WIDE_MIN_H = 150;
+const THUMB_WIDE_MAX_H = 280;
+const WIDE_MIN_W = 1080;         // 面板宽度达到该值时横向分成「左：参考图」「右：参数/提示词/音视频/续接」两个区域
+const NODE_H_PAD = 38;           // 节点标题栏 + 边距（面板高之外的高度）
+const CONTINUE_FRAMES = [5, 22, 39];
+const DEFAULT_CONTINUE_FRAMES = 5;
+
+/** 按节点宽度算参考图缩略图高度：3 列 4:3，节点拉宽时同步变高（上限 220），不再被压成细条 */
+function computeThumbHeight(panelWidth) {
+  const colW = Math.max(120, (num(panelWidth, 560) - 24 - 16) / 3);
+  return Math.round(clamp(colW * 0.75, THUMB_MIN_H, THUMB_MAX_H));
+}
+
+/** 参考图网格高度随缩略图变高：每行多出 (thumbH - 96)，共 3 行 */
+function computePanelHeight(panelWidth) {
+  return PANEL_HEIGHT + 3 * (computeThumbHeight(panelWidth) - BASE_THUMB_H);
+}
 
 // 后端 required 里的 8 个 widget，面板接管显示，节点上全部隐藏
 const HIDDEN_WIDGETS = [
@@ -205,6 +227,15 @@ function truthy(value) {
   return true;
 }
 
+/** 续接帧数：只允许 5 / 22 / 39；畸形值回退 5，其余落到不越界的最近一档（和后端 normalize_continue_frames 一致） */
+function normalizeContinueFrames(value) {
+  const n = Math.round(num(value, DEFAULT_CONTINUE_FRAMES));
+  if (n <= CONTINUE_FRAMES[0]) return CONTINUE_FRAMES[0];
+  let best = CONTINUE_FRAMES[0];
+  for (const opt of CONTINUE_FRAMES) if (opt <= n) best = opt;
+  return best;
+}
+
 /** 和后端 parse_hub_config 同一套规范化逻辑 */
 function normalizeCfg(raw) {
   let data = {};
@@ -224,10 +255,17 @@ function normalizeCfg(raw) {
   };
   const images = Array.isArray(data.images) ? data.images : [];
   const audios = Array.isArray(data.audios) ? data.audios : [];
+  const contSlot = slot(data.continuation);
+  const contRaw = data.continuation;
   return {
     images: Array.from({ length: MAX_IMAGES }, (_, i) => slot(images[i])),
     audios: Array.from({ length: MAX_AUDIOS }, (_, i) => slot(audios[i])),
     video: slot(data.video),
+    continuation: {
+      path: contSlot.path,
+      on: contSlot.on,
+      frames: normalizeContinueFrames(contRaw && typeof contRaw === "object" ? contRaw.frames : DEFAULT_CONTINUE_FRAMES),
+    },
   };
 }
 
@@ -284,6 +322,24 @@ function injectStyles() {
   background: linear-gradient(90deg, transparent, rgba(110, 168, 255, 0.8), rgba(167, 139, 250, 0.8), transparent);
 }
 .dk-hub button { font-family: inherit; }
+
+/* ---------- 主体布局：默认单列；节点拉宽（.wide）时横向分两个区域 ---------- */
+.hub-body { display: flex; flex-direction: column; gap: 8px; flex: 0 0 auto; min-width: 0; }
+.hub-main, .hub-side { display: contents; }
+.hub-body .hub-params { order: 1; }
+.hub-body .hub-mini { order: 2; }
+.hub-body .hub-prompt-card { order: 3; }
+.hub-body .hub-sec { order: 4; }
+.hub-body .hub-media { order: 5; }
+.hub-body .hub-cont-sec { order: 6; }
+.dk-hub.wide .hub-body { flex-direction: row; align-items: flex-start; gap: 12px; }
+.dk-hub.wide .hub-main { display: flex; flex-direction: column; gap: 8px; flex: 1.05 1 0; min-width: 0; }
+.dk-hub.wide .hub-side {
+  display: flex; flex-direction: column; gap: 8px; flex: 1 1 0; min-width: 0;
+  border-left: 1px solid rgba(148, 170, 220, 0.16); padding-left: 12px;
+}
+.dk-hub.wide .hub-main > *, .dk-hub.wide .hub-side > * { order: 0; }
+.dk-hub.wide .vid-thumb { height: 148px; }
 
 /* ---------- 顶部状态条 ---------- */
 .hub-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 24px; flex: 0 0 auto; }
@@ -466,8 +522,8 @@ function injectStyles() {
 }
 .img-slot:hover { border-color: rgba(110, 168, 255, 0.48); box-shadow: 0 6px 20px -10px rgba(110, 168, 255, 0.5); }
 .img-slot.off:hover { border-color: rgba(255, 255, 255, 0.25); box-shadow: none; }
-.thumb { position: relative; height: 96px; background: #090c13; overflow: hidden; cursor: pointer; display: flex; align-items: center; justify-content: center; }
-.thumb-img { width: 100%; height: 100%; object-fit: cover; display: none; }
+.thumb { position: relative; height: var(--hub-thumb-h, 96px); background: #090c13; overflow: hidden; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.thumb-img { width: 100%; height: 100%; object-fit: contain; display: none; }
 .img-slot.has:not(.img-broken) .thumb-img { display: block; }
 .img-slot.off .thumb-img { filter: grayscale(1) brightness(0.6); }
 .thumb-empty {
@@ -616,6 +672,120 @@ function injectStyles() {
 .vid-ref { display: none; font: 500 9px var(--hub-mono); line-height: 1.3; margin-top: 1px; color: #9fb2d2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vid-slot.has .vid-ref { display: block; }
 
+/* ---------- 续接视频 ---------- */
+.hub-cont-sec { flex: 0 0 auto; min-width: 0; }
+.sec-dot.d-cont { background: linear-gradient(135deg, #5fd4e8, #6ea8ff); }
+.cont-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 2px 6px; height: 24px; }
+.cont-tools { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.cont-flabel { font-size: 9.5px; color: var(--hub-faint); white-space: nowrap; }
+.cont-frames {
+  display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 8px;
+  background: rgba(8, 12, 20, 0.58); border: 1px solid rgba(148, 170, 220, 0.15);
+}
+.frame-pill {
+  appearance: none; -webkit-appearance: none; height: 20px; min-width: 31px; padding: 0 7px;
+  border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--hub-dim);
+  font: 600 10px var(--hub-mono); line-height: 1; cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+.frame-pill:hover { color: #eff5ff; background: rgba(255, 255, 255, 0.07); }
+.frame-pill.active {
+  color: #fff; border-color: rgba(95, 212, 232, 0.58);
+  background: linear-gradient(135deg, rgba(95, 212, 232, 0.3), rgba(110, 168, 255, 0.22));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 3px 10px -6px rgba(95, 212, 232, 0.7);
+}
+.cont-sw-btn {
+  appearance: none; -webkit-appearance: none; display: inline-flex; align-items: center; gap: 5px;
+  height: 24px; padding: 0 8px 0 5px; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.11); background: rgba(255, 255, 255, 0.035);
+  color: var(--hub-dim); font: 600 10px/1 inherit; cursor: pointer; white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.cont-sw-btn .sw.static { width: 28px; height: 15px; }
+.cont-sw-btn .sw.static::after { width: 10px; height: 10px; }
+.cont-sw-btn.on .sw.static::after { transform: translateX(12px); }
+.cont-sw-btn .sw.on {
+  background: linear-gradient(90deg, #22a9c9, #5fd4e8);
+  border-color: rgba(95, 212, 232, 0.72); box-shadow: 0 0 9px -2px rgba(95, 212, 232, 0.6);
+}
+.cont-sw-btn:hover { border-color: rgba(255, 255, 255, 0.3); color: #e7edf9; }
+.cont-sw-btn.on {
+  border-color: rgba(95, 212, 232, 0.5); background: rgba(95, 212, 232, 0.1); color: #c9f6ff;
+}
+.cont-sw-btn:disabled { opacity: 0.42; cursor: default; }
+.cont-sw-btn:disabled:hover { border-color: rgba(255, 255, 255, 0.11); color: var(--hub-dim); }
+.cont-card {
+  position: relative; display: flex; align-items: center; gap: 9px; height: 64px;
+  padding: 5px 8px 5px 5px; border-radius: 11px;
+  border: 1px solid rgba(148, 170, 220, 0.16);
+  background: linear-gradient(180deg, #171d2a, #111621);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.cont-card:hover { border-color: rgba(95, 212, 232, 0.48); }
+.cont-card.playing {
+  border-color: rgba(95, 212, 232, 0.62);
+  box-shadow: 0 0 0 1px rgba(95, 212, 232, 0.13), 0 8px 22px -14px rgba(95, 212, 232, 0.55);
+}
+.cont-card.off { border-color: rgba(255, 255, 255, 0.08); }
+.cont-card.off .cont-thumb video { filter: grayscale(1) brightness(0.55); }
+.cont-card.off .cont-info { opacity: 0.5; }
+.cont-thumb {
+  position: relative; flex: 0 0 auto; width: 94px; height: 52px; border-radius: 8px;
+  overflow: hidden; background: #090c13; border: 1px solid rgba(148, 170, 220, 0.16);
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+  transition: border-color 0.15s;
+}
+.cont-card:not(.has) .cont-thumb {
+  border-style: dashed; border-color: rgba(95, 212, 232, 0.34);
+  background-image: radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+  background-size: 9px 9px;
+}
+.cont-card:not(.has) .cont-thumb:hover { border-color: rgba(95, 212, 232, 0.72); }
+.cont-thumb video { width: 100%; height: 100%; object-fit: cover; display: none; pointer-events: none; }
+.cont-card.has .cont-thumb video { display: block; }
+.cont-card.has .cont-thumb:hover video { filter: brightness(0.76); }
+.cont-card.playing .cont-thumb:hover video { filter: none; }
+.cont-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  color: var(--hub-faint); font-size: 8.5px; letter-spacing: 0.02em; pointer-events: none;
+}
+.cont-empty svg { width: 15px; height: 15px; color: #7fd6ea; }
+.cont-card.has .cont-empty { display: none; }
+.cont-tag {
+  position: absolute; left: 4px; top: 4px; z-index: 2; padding: 0 4px; border-radius: 4px;
+  background: rgba(6, 9, 15, 0.72); border: 1px solid rgba(95, 212, 232, 0.2);
+  font: 600 8px/1.5 var(--hub-mono); color: #c4eef7; pointer-events: none;
+}
+.cont-play {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 3;
+  width: 24px; height: 24px; padding: 0; border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.36); background: rgba(8, 11, 18, 0.62);
+  color: #fff; display: none; align-items: center; justify-content: center;
+  pointer-events: none; backdrop-filter: blur(4px);
+}
+.cont-play svg { width: 11px; height: 11px; }
+.cont-card.has .cont-play { display: flex; }
+.cont-card.playing .cont-play { opacity: 0; }
+.cont-card.playing .cont-thumb:hover .cont-play { opacity: 1; }
+.cont-card.off .cont-play { opacity: 0.5; }
+.cont-info { flex: 1 1 auto; min-width: 0; }
+.cont-name { font-size: 10.5px; font-weight: 600; line-height: 1.3; color: #d6e2f5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cont-card:not(.has) .cont-name { color: var(--hub-faint); font-weight: 500; }
+.cont-meta { margin-top: 1px; font: 500 9px var(--hub-mono); line-height: 1.35; color: var(--hub-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cont-card.has .cont-meta { color: #8fa8d0; }
+.cont-ref { display: none; margin-top: 1px; font: 500 9px var(--hub-mono); line-height: 1.35; color: #9fdcec; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cont-card.has .cont-ref { display: block; }
+.cont-replace {
+  appearance: none; -webkit-appearance: none; display: none; align-items: center; height: 22px;
+  padding: 0 8px; border-radius: 6px; flex: 0 0 auto; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.035);
+  color: #c8d7ee; font-size: 9.5px; transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.cont-card.has .cont-replace { display: inline-flex; }
+.cont-replace:hover { border-color: rgba(95, 212, 232, 0.55); color: #e9fbff; background: rgba(95, 212, 232, 0.1); }
+.cont-card .x { display: none; }
+.cont-card.has .x { display: inline-flex; }
+
 /* ---------- 底部状态提示 ---------- */
 .hub-flash {
   flex: 0 0 auto; height: 15px; display: flex; align-items: center; gap: 6px;
@@ -637,8 +807,9 @@ class H3RefHubPanel {
     this.cfg = emptyCfg();
     this.meta = new Map();      // "img:path" | "aud:path" | "vid:path" → 元数据
     this.pending = new Set();   // 正在请求的 key
-    this.busy = { image: false, audio: false, video: false };
+    this.busy = { image: false, audio: false, video: false, continue: false };
     this.videoFailed = "";
+    this.contFailed = "";
     this.execStatus = "";
     this.flashTimer = 0;
     this.audioEl = null;
@@ -649,6 +820,52 @@ class H3RefHubPanel {
     this.build();
     this.mount.appendChild(this.root);
     this.bind();
+    this.thumbH = 0;
+    this.lastPanelW = 0;
+    this.applyResponsiveLayout();
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObs = new ResizeObserver(() => this.applyResponsiveLayout());
+      this.resizeObs.observe(this.root);
+    }
+  }
+
+  /** 参考图缩略图高度随面板宽度自适应；宽节点（≥WIDE_MIN_W）横向分两区并实时量内容高度，高度只由宽度推导 */
+  applyResponsiveLayout() {
+    const w = this.root?.clientWidth || Math.max(500, (Number(this.node?.size?.[0]) || PANEL_WIDTH) - 20);
+    if (Math.abs(w - this.lastPanelW) < 0.5 && this.thumbH) return;
+    this.lastPanelW = w;
+    const wide = w >= WIDE_MIN_W;
+    this.root.classList.toggle("wide", wide);
+    const grid = this.ui.imgTiles?.[0]?.root?.parentElement;
+    const approxLeft = (w - 24 - 12) * (1.05 / 2.05);
+    const gridW = grid?.clientWidth || (wide ? approxLeft : (w - 24));
+    const colW = Math.max(80, (gridW - 16) / 3);
+    const thumbH = wide
+      ? Math.round(clamp(colW, THUMB_WIDE_MIN_H, THUMB_WIDE_MAX_H))
+      : Math.round(clamp(colW * 0.75, THUMB_MIN_H, THUMB_MAX_H));
+    this.thumbH = thumbH;
+    this.root.style.setProperty("--hub-thumb-h", `${thumbH}px`);
+    // 用实际内容高度算面板高（不依赖固定公式，两区模式/窄版都能刚好包住内容）
+    const cs = getComputedStyle(this.root);
+    const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
+      + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+    const gap = parseFloat(cs.rowGap) || 8;
+    const topH = this.root.querySelector(".hub-top")?.offsetHeight || 0;
+    const bodyH = this.root.querySelector(".hub-body")?.offsetHeight || 0;
+    const flashH = this.root.querySelector(".hub-flash")?.offsetHeight || 0;
+    const panelH = Math.ceil(pad + topH + bodyH + flashH + gap * 2 + 8);
+    this.panelH = panelH;
+    const prevPanelH = Number(this.node.__dkHubPanelH) || PANEL_HEIGHT;
+    if (Math.abs(panelH - prevPanelH) > 0.5) {
+      this.node.__dkHubPanelH = panelH;
+      const curW = Math.max(Number(this.node.size?.[0]) || PANEL_WIDTH, PANEL_WIDTH);
+      const curH = Number(this.node.size?.[1]) || 0;
+      const expectedOldH = prevPanelH + NODE_H_PAD;
+      const keepExtra = curH > expectedOldH + 2 ? curH : 0;
+      const targetH = Math.max(panelH + NODE_H_PAD, keepExtra);
+      if (Math.abs(curH - targetH) > 1) this.node.setSize?.([curW, targetH]);
+      this.node.setDirtyCanvas?.(true, true);
+    }
   }
 
   /* ---------------- 隐藏 widget 读写 ---------------- */
@@ -676,6 +893,11 @@ class H3RefHubPanel {
       images: this.cfg.images.map((s) => ({ path: s.path, on: !!s.on })),
       audios: this.cfg.audios.map((s) => ({ path: s.path, on: !!s.on })),
       video: { path: this.cfg.video.path, on: !!this.cfg.video.on },
+      continuation: {
+        path: this.cfg.continuation.path,
+        on: !!this.cfg.continuation.on,
+        frames: normalizeContinueFrames(this.cfg.continuation.frames),
+      },
     }));
   }
 
@@ -873,6 +1095,49 @@ class H3RefHubPanel {
 
     media.append(audCol, vidCol);
 
+    // --- 续接视频：续接帧数 5 / 22 / 39 + 续接开关 + 视频槽 ---
+    const contSec = el("section", "hub-cont-sec");
+    const contHead = el("div", "cont-head");
+    const contLeft = el("div", "sec-left");
+    const contCount = el("span", "sec-count", "未选");
+    contLeft.append(el("span", "sec-dot d-cont"), el("span", "sec-title", "续接视频"), contCount);
+    const contTools = el("div", "cont-tools");
+    const contFrames = el("div", "cont-frames");
+    this.ui.contFrameBtns = [];
+    for (const n of CONTINUE_FRAMES) {
+      const b = el("button", "frame-pill", String(n));
+      b.type = "button";
+      b.dataset.n = String(n);
+      b.title = `续接帧数 ${n} 帧（取续接视频末尾 ${n} 帧，17k+5 引导帧）`;
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.setContinueFrames(n);
+      });
+      contFrames.appendChild(b);
+      this.ui.contFrameBtns.push(b);
+    }
+    const contSwBtn = el("button", "cont-sw-btn");
+    contSwBtn.type = "button";
+    contSwBtn.setAttribute("role", "switch");
+    contSwBtn.setAttribute("aria-checked", "false");
+    const contSwSw = el("span", "sw static");
+    const contSwTxt = el("span", "cont-sw-txt", "续接");
+    contSwBtn.append(contSwSw, contSwTxt);
+    contSwBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.toggleContinue();
+    });
+    contTools.append(el("span", "cont-flabel", "续接帧数"), contFrames, contSwBtn);
+    contHead.append(contLeft, contTools);
+    const contTile = this.buildContinueTile();
+    contSec.append(contHead, contTile.root);
+    this.ui.contSec = contSec;
+    this.ui.contCount = contCount;
+    this.ui.contSwBtn = contSwBtn;
+    this.ui.contSwSw = contSwSw;
+    this.ui.contSwTxt = contSwTxt;
+    this.ui.contTile = contTile;
+
     // --- 底部状态行 ---
     const flash = el("div", "hub-flash");
     const fdot = el("span", "fdot");
@@ -881,7 +1146,89 @@ class H3RefHubPanel {
     this.ui.flash = flash;
     this.ui.flashTxt = ftxt;
 
-    root.append(top, params, mini, promptCard, imgSec, media, flash);
+    // 两个区域：左区只放参考图 9 槽（宽节点下大图 3×3），右区放参数 / 提示词 / 音视频 / 续接；窄节点仍按原单列顺序平铺
+    const body = el("div", "hub-body");
+    const main = el("div", "hub-main");
+    const side = el("div", "hub-side");
+    main.append(imgSec);
+    side.append(params, mini, promptCard, media, contSec);
+    body.append(main, side);
+    this.ui.body = body;
+    root.append(top, body, flash);
+  }
+
+  buildContinueTile() {
+    const root = el("div", "cont-card");
+    const thumb = el("div", "cont-thumb");
+    const video = document.createElement("video");
+    video.muted = false; video.loop = false; video.playsInline = true; video.preload = "metadata";
+    video.setAttribute("playsinline", "");
+    const empty = el("div", "cont-empty");
+    empty.innerHTML = `${ICON.video}<span>点击选续接视频</span>`;
+    const tag = el("span", "cont-tag", "续接");
+    const play = el("button", "cont-play");
+    play.type = "button";
+    play.tabIndex = -1;
+    play.innerHTML = ICON.play;
+    play.title = "试看 / 暂停";
+    thumb.append(video, empty, tag, play);
+
+    const info = el("div", "cont-info");
+    const name = el("div", "cont-name", "点击选择续接视频");
+    const meta = el("div", "cont-meta", "取视频末尾 5 / 22 / 39 帧 → 续接帧（IMAGE）");
+    const ref = el("div", "cont-ref");
+    info.append(name, meta, ref);
+    const replaceBtn = el("button", "cont-replace", "更换");
+    replaceBtn.type = "button";
+    const x = el("button", "x", "×");
+    x.type = "button";
+    x.title = "移除续接视频";
+    root.append(thumb, info, replaceBtn, x);
+    const tile = { root, thumb, video, empty, play, name, meta, ref, replaceBtn, x };
+
+    replaceBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.pickContinue();
+    });
+    x.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.clearContinue();
+    });
+    thumb.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const c = this.cfg.continuation;
+      if (!c.path || this.contFailed === c.path) {
+        if (c.path && this.contFailed === c.path) {
+          this.contFailed = "";
+          this.renderContinue();
+        } else {
+          this.pickContinue();
+        }
+        return;
+      }
+      this.toggleContinuePlay();
+    });
+    video.addEventListener("play", () => {
+      tile.root.classList.add("playing");
+      this.updateContinueControls();
+    });
+    video.addEventListener("pause", () => {
+      tile.root.classList.remove("playing");
+      this.updateContinueControls();
+    });
+    video.addEventListener("ended", () => {
+      tile.root.classList.remove("playing");
+      this.updateContinueControls();
+    });
+    video.addEventListener("loadedmetadata", () => this.updateContinueControls());
+    video.addEventListener("error", () => {
+      const p = this.cfg.continuation.path;
+      if (!p) return;
+      this.contFailed = p;
+      tile.root.classList.remove("playing");
+      this.renderContinue();
+    });
+    return tile;
   }
 
   buildImageTile(i) {
@@ -1042,9 +1389,13 @@ class H3RefHubPanel {
     });
     thumb.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (!this.cfg.video.path || this.videoFailed === this.cfg.video.path) {
-        if (this.videoFailed === this.cfg.video.path) this.renderVideo();
-        else this.pickVideo();
+      const vpath = this.cfg.video.path;
+      if (!vpath) {
+        this.pickVideo();
+        return;
+      }
+      if (this.videoFailed === vpath) {
+        this.renderVideo();
         return;
       }
       this.toggleVideoPlay();
@@ -1222,6 +1573,9 @@ class H3RefHubPanel {
     const imgActive = this.cfg.images.filter((s) => s.on && !!s.path).length;
     const audActive = this.cfg.audios.filter((s) => s.on && !!s.path).length;
     const vidActive = this.cfg.video.on && !!this.cfg.video.path ? 1 : 0;
+    const contHas = !!this.cfg.continuation.path;
+    const contOn = this.cfg.continuation.on;
+    const contActive = contHas && contOn ? 1 : 0;
 
     this.ui.imgCount.textContent = `${imgActive} / ${MAX_IMAGES} 启用`;
     this.ui.imgCount.classList.toggle("on", imgActive > 0);
@@ -1237,7 +1591,17 @@ class H3RefHubPanel {
       this.ui.vidCount.textContent = "未选";
       this.ui.vidCount.className = "sec-count";
     }
-    this.ui.chipActive.innerHTML = `<i class="dot"></i>素材 <b>${imgActive + audActive + vidActive}</b> / ${MAX_IMAGES + MAX_AUDIOS + 1}`;
+    this.ui.chipActive.innerHTML = `<i class="dot"></i>素材 <b>${imgActive + audActive + vidActive + contActive}</b> / ${MAX_IMAGES + MAX_AUDIOS + 2}`;
+    if (!contHas) {
+      this.ui.contCount.textContent = "未选";
+      this.ui.contCount.className = "sec-count";
+    } else if (!contOn) {
+      this.ui.contCount.textContent = "已停用";
+      this.ui.contCount.className = "sec-count warn";
+    } else {
+      this.ui.contCount.textContent = "已启用";
+      this.ui.contCount.className = "sec-count on";
+    }
   }
 
   /* ---------------- 音频试听 ---------------- */
@@ -1307,6 +1671,7 @@ class H3RefHubPanel {
     }
     // 音频和视频互斥，避免两路声音同时响
     try { this.ui.vidTile?.video?.pause(); } catch (err) { /* 忽略 */ }
+    try { this.ui.contTile?.video?.pause(); } catch (err) { /* 忽略 */ }
 
     const sameSource = a.src === abs;
     if (!sameSource) {
@@ -1362,6 +1727,7 @@ class H3RefHubPanel {
     const v = this.ui.vidTile.video;
     if (v.paused || v.ended) {
       if (this.playingAudio >= 0) this.stopAudio();
+      try { this.ui.contTile?.video?.pause(); } catch (err) { /* 忽略 */ }
       if (v.ended) {
         try { v.currentTime = 0; } catch (err) { /* 忽略 */ }
       }
@@ -1667,6 +2033,215 @@ class H3RefHubPanel {
       this.pending.delete(key);
     }
     this.renderVideo();
+    this.renderContinue();
+  }
+
+  /* ---------------- 续接视频渲染 / 试看 / 交互 ---------------- */
+
+  renderContinue() {
+    const tile = this.ui.contTile;
+    if (!tile) return;
+    const c = this.cfg.continuation;
+    const frames = normalizeContinueFrames(c.frames);
+    const has = !!c.path;
+    const on = !!c.on;
+    const will = has && on;
+
+    // 头部三档帧数胶囊
+    for (const b of this.ui.contFrameBtns) {
+      const active = Number(b.dataset.n) === frames;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+
+    // 续接开关
+    const swBtn = this.ui.contSwBtn;
+    swBtn.disabled = !has;
+    swBtn.classList.toggle("on", will);
+    swBtn.setAttribute("aria-checked", will ? "true" : "false");
+    this.ui.contSwSw.classList.toggle("on", will);
+    this.ui.contSwTxt.textContent = will ? "续接 · 开" : (has ? "续接 · 关" : "续接");
+    swBtn.title = !has
+      ? "先选续接视频再打开续接开关"
+      : (will ? `续接已开：取末尾 ${frames} 帧输出（点击关闭）` : "续接已关：续接帧输出 None、续接帧数 0（点击打开）");
+
+    if (!has) {
+      this.contFailed = "";
+      try { tile.video.pause(); } catch (err) { /* 忽略 */ }
+      if (tile.video.getAttribute("src")) {
+        tile.video.removeAttribute("src");
+        try { tile.video.load?.(); } catch (err) { /* 忽略 */ }
+      }
+      tile.root.classList.remove("playing");
+    } else if (!on) {
+      try { tile.video.pause(); } catch (err) { /* 忽略 */ }
+      tile.root.classList.remove("playing");
+    }
+    tile.root.classList.toggle("has", has);
+    tile.root.classList.toggle("off", has && !on);
+    this.ui.contSec.classList.toggle("off", has && !on);
+
+    if (has) {
+      tile.name.textContent = baseName(c.path);
+      tile.name.title = c.path;
+      if (this.contFailed === c.path) {
+        tile.meta.textContent = "文件无法播放 · 点击可重试 / 更换";
+        tile.meta.title = c.path;
+        tile.ref.textContent = "";
+      } else {
+        const info = this.meta.get("vid:" + c.path);
+        if (info && info.ok) {
+          const sw = num(info.srcW, info.w);
+          const sh = num(info.srcH, info.h);
+          const fps = num(info.srcFps, info.fps);
+          const dur = num(info.srcDur, info.duration);
+          tile.meta.textContent = `${sw}×${sh} · ${fps ? Number(fps.toFixed(2)) + "fps" : "?"} · ${dur.toFixed(1)}s · 末尾取 ${frames} 帧`;
+          tile.meta.title = `源视频 ${sw}×${sh} @ ${fps} fps，${dur.toFixed(2)} 秒；取末尾 ${frames} 帧`;
+          const [cw, ch] = refVideoDecodeSize(sw, sh);
+          tile.ref.textContent = `→ 解码末 ${frames} 帧 ${cw}×${ch}（${fmtDuration(frames / FPS)} @24fps）→ 续接帧`;
+          tile.ref.title = `续接视频末尾 ${frames} 帧，按 24fps 解码成 ${cw}×${ch} 的 IMAGE 批次，接 MiniMaxH3AddGuide.image`;
+          const src = apiURL(`/dogking-tools/video_file?proxy=1&path=${encodeURIComponent(c.path)}`);
+          if (tile.video.getAttribute("src") !== src) {
+            tile.video.src = src;
+            tile.video.load?.();
+            tile.root.classList.remove("playing");
+          }
+        } else if (info && info.error) {
+          tile.meta.textContent = "视频解析失败";
+          tile.meta.title = info.error;
+          tile.ref.textContent = "";
+        } else {
+          tile.meta.textContent = "解析视频中…";
+          tile.meta.title = "";
+          tile.ref.textContent = "";
+          this.fetchVideoMeta(c.path);
+        }
+      }
+    } else {
+      tile.name.textContent = "点击选择续接视频";
+      tile.name.title = "";
+      tile.meta.textContent = "取视频末尾 5 / 22 / 39 帧 → 续接帧（IMAGE）";
+      tile.meta.title = "";
+      tile.ref.textContent = "";
+      tile.ref.title = "";
+    }
+    this.updateContinueControls();
+  }
+
+  updateContinueControls() {
+    const tile = this.ui.contTile;
+    if (!tile) return;
+    const c = this.cfg.continuation;
+    const has = !!c.path && this.contFailed !== c.path;
+    const v = tile.video;
+    const playing = has && !v.paused && !v.ended;
+    tile.root.classList.toggle("playing", playing);
+    const icon = playing ? ICON.pause : (v.ended ? ICON.replay : ICON.play);
+    if (tile.play.innerHTML !== icon) tile.play.innerHTML = icon;
+  }
+
+  toggleContinuePlay() {
+    const c = this.cfg.continuation;
+    if (!c.path) {
+      this.pickContinue();
+      return;
+    }
+    if (this.contFailed === c.path) {
+      this.contFailed = "";
+      this.renderContinue();
+      return;
+    }
+    const v = this.ui.contTile.video;
+    if (v.paused || v.ended) {
+      if (this.playingAudio >= 0) this.stopAudio();
+      try { this.ui.vidTile?.video?.pause(); } catch (err) { /* 忽略 */ }
+      if (v.ended) {
+        try { v.currentTime = 0; } catch (err) { /* 忽略 */ }
+      }
+      v.muted = false;
+      try {
+        const p = v.play();
+        p?.catch?.((err) => {
+          if (err && err.name === "AbortError") return;
+          this.flash(`续接视频试看失败：${err?.message || err}`, "err");
+          this.updateContinueControls();
+        });
+        this.flash("续接视频：试看中（再点画面暂停）");
+      } catch (err) {
+        this.flash(`续接视频试看失败：${err?.message || err}`, "err");
+      }
+    } else {
+      try { v.pause(); } catch (err) { /* 忽略 */ }
+      this.flash("续接视频：已暂停");
+    }
+    this.updateContinueControls();
+  }
+
+  setContinueFrames(n) {
+    const frames = normalizeContinueFrames(n);
+    if (this.cfg.continuation.frames === frames) return;
+    this.cfg.continuation.frames = frames;
+    this.commitConfig();
+    this.renderContinue();
+    this.flash(`续接帧数：${frames} 帧（取续接视频末尾 ${frames} 帧）`);
+  }
+
+  toggleContinue() {
+    const c = this.cfg.continuation;
+    if (!c.path) {
+      this.pickContinue();
+      return;
+    }
+    c.on = !c.on;
+    if (!c.on) {
+      try { this.ui.contTile?.video?.pause(); } catch (err) { /* 忽略 */ }
+    }
+    this.commitConfig();
+    this.renderContinue();
+    this.updateCounts();
+    this.flash(c.on
+      ? `续接视频：续接开关已开（末尾 ${normalizeContinueFrames(c.frames)} 帧）`
+      : "续接视频：续接开关已关（续接帧输出 None、续接帧数 0）");
+  }
+
+  async pickContinue() {
+    if (this.busy.continue) return;
+    this.busy.continue = true;
+    try {
+      const res = await api.fetchApi("/dogking-tools/select_video", { method: "POST" });
+      const data = await res.json();
+      if (data?.error) { this.flash(data.error, "err"); return; }
+      const path = String(data?.path || "");
+      if (!path) return;
+      try { this.ui.contTile?.video?.pause(); } catch (err) { /* 忽略 */ }
+      this.cfg.continuation = {
+        path,
+        on: true,
+        frames: normalizeContinueFrames(this.cfg.continuation.frames),
+      };
+      this.contFailed = "";
+      this.ui.contTile.root.classList.remove("playing");
+      this.commitConfig();
+      this.renderContinue();
+      this.updateCounts();
+      this.flash(`续接视频：${baseName(path)}（已启用 · 续接开关开 · 末尾 ${this.cfg.continuation.frames} 帧）`);
+    } catch (err) {
+      this.flash(`选续接视频失败：${err?.message || err}`, "err");
+    } finally {
+      this.busy.continue = false;
+    }
+  }
+
+  clearContinue() {
+    const c = this.cfg.continuation;
+    if (!c.path) return;
+    try { this.ui.contTile?.video?.pause(); } catch (err) { /* 忽略 */ }
+    c.path = "";
+    this.contFailed = "";
+    this.commitConfig();
+    this.renderContinue();
+    this.updateCounts();
+    this.flash("续接视频：已移除");
   }
 
   /* ---------------- 开关 / 清除 ---------------- */
@@ -1848,11 +2423,13 @@ class H3RefHubPanel {
   restore() {
     this.stopAudio();
     try { this.ui.vidTile?.video?.pause(); } catch (err) { /* 忽略 */ }
+    try { this.ui.contTile?.video?.pause(); } catch (err) { /* 忽略 */ }
     this.syncParamInputs();
     this.cfg = normalizeCfg(this.getParam("配置数据", ""));
     this.renderImages();
     this.renderAudios();
     this.renderVideo();
+    this.renderContinue();
     this.updateComputed();
     if (this.execStatus) this.showExecStatus(this.execStatus);
   }
@@ -1880,7 +2457,7 @@ if (app && api) {
     name: "dogking.tools.h3RefHub",
 
     async beforeRegisterNodeDef(nodeType, nodeData) {
-      // 输出聚合节点：只负责把「参考包」拆成 20 路输出，套同款深蓝玻璃皮肤
+      // 输出聚合节点：只负责把「参考包」拆成 24 路输出，套同款深蓝玻璃皮肤
       if (nodeData.name === OUT_NODE_NAME) {
         const onOutCreated = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
@@ -1915,12 +2492,13 @@ if (app && api) {
           w.draw = () => {};
         }
 
-        // 2) 挂整块 DOM 面板
+        // 2) 挂整块 DOM 面板（高度随节点宽度自适应）
+        node.__dkHubPanelH = computePanelHeight(Math.max(Number(node.size?.[0]) || PANEL_WIDTH, PANEL_WIDTH) - 20);
         const mount = document.createElement("div");
         const panelWidget = node.addDOMWidget("全能参考面板", "dkH3RefHub", mount, {
           serialize: false,
           hideOnZoom: false,
-          getHeight: () => PANEL_HEIGHT,
+          getHeight: () => Number(node.__dkHubPanelH) || PANEL_HEIGHT,
           getValue: () => "",
           setValue: () => {},
         });
@@ -1952,8 +2530,11 @@ if (app && api) {
         setTimeout(() => {
           if (this.dkHub) this.dkHub.restore();
           try {
-            const need = this.computeSize();
+            if (this.dkHub) this.dkHub.lastPanelW = 0;
             const w = Math.max(this.size?.[0] || 0, PANEL_WIDTH);
+            this.__dkHubPanelH = computePanelHeight(w - 20);
+            if (this.dkHub) this.dkHub.applyResponsiveLayout();
+            const need = this.computeSize();
             const h = Math.max(this.size?.[1] || 0, Number(need?.[1]) || 0);
             this.setSize([w, h]);
           } catch (err) { /* 忽略 */ }
@@ -1969,6 +2550,19 @@ if (app && api) {
           this.dkHub.execStatus = status;
           this.dkHub.showExecStatus(status);
         }
+      };
+
+      // 横向两区是固定布局：不要把节点拖窄回竖排（最小宽度 = PANEL_WIDTH）
+      const prevOnResize = nodeType.prototype.onResize;
+      nodeType.prototype.onResize = function (size) {
+        const r = prevOnResize?.apply(this, arguments);
+        const w = Number(size?.[0] || this.size?.[0] || 0);
+        if (this.dkHub && w > 0 && w < PANEL_WIDTH - 0.5) {
+          const panelH = Number(this.__dkHubPanelH) || PANEL_HEIGHT;
+          const h = Math.max(Number(size?.[1]) || Number(this.size?.[1]) || 0, panelH + NODE_H_PAD);
+          this.setSize([PANEL_WIDTH, h]);
+        }
+        return r;
       };
     },
   });

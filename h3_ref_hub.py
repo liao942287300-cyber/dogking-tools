@@ -15,11 +15,13 @@ dogking-tools —— H3 全能参考聚合
 
 节点接口（干净的两段式）：
     H3 全能参考聚合（DogkingH3RefHub）     —— 无输入口，只有 1 个「参考包」输出口
-    H3 输出聚合（DogkingH3RefHubOut）       —— 1 个「参考包」输入口，展开成 21 路输出：
+    H3 输出聚合（DogkingH3RefHubOut）       —— 1 个「参考包」输入口，展开成 24 路输出：
         提示词 / 一采宽 / 一采高 / 二采宽 / 二采高 / 帧数
         参考图1~9（IMAGE）/ 参考音频1~3（AUDIO）/ 参考视频（IMAGE）/ 视频音频（AUDIO）
         参考视频（带音频）（VIDEO，画面 + 音轨打包，可直接接 SaveVideo 等 VIDEO 节点）
-    把前 20 路输出直接连到 `MiniMaxH3ReferenceToVideo` 的输入即可。
+        续接帧（IMAGE，续接视频末尾 5/22/39 帧）/ 续接帧数（INT）/ 是否要续接（BOOLEAN）
+    把前 20 路输出直接连到 `MiniMaxH3ReferenceToVideo` 的输入即可，
+    「续接帧」可接 `MiniMaxH3AddGuide.image`，「续接帧数 / 是否要续接」用于下游联动。
 
 几条硬约定
 --------------------------------------------------------------------------
@@ -58,7 +60,7 @@ try:  # 作为包被 ComfyUI 导入
         resolve_image_path,
         to_comfy_audio,
     )
-    from .video_split import decode_frames, probe_video
+    from .video_split import decode_frames, probe_video, tail_frames
 except ImportError:  # 独立测试环境（按文件路径加载，没有包上下文）
     import sys
 
@@ -74,7 +76,7 @@ except ImportError:  # 独立测试环境（按文件路径加载，没有包上
         resolve_image_path,
         to_comfy_audio,
     )
-    from video_split import decode_frames, probe_video
+    from video_split import decode_frames, probe_video, tail_frames
 
 
 MAX_IMAGES = 9
@@ -102,6 +104,9 @@ DEFAULT_MULTIPLE = 32
 DEFAULT_TWO_MP = 1.3
 DEFAULT_SHORT_EDGE = 928
 DEFAULT_SECONDS = 10.0
+# 续接视频末尾取帧数：H3 引导片段只认 17k+5，面板提供 5 / 22 / 39 三档。
+CONTINUE_FRAME_OPTIONS = (5, 22, 39)
+DEFAULT_CONTINUE_FRAMES = 5
 
 # MiniMax H3 参考视频：2~15 秒、24fps、帧数 17k+5；最大一档 17*21+5 = 362 帧。
 REF_VIDEO_MAX_FRAMES = 362
@@ -219,6 +224,38 @@ def _norm_slot(item):
     return {"path": "", "on": True}
 
 
+def normalize_continue_frames(value):
+    """续接帧数只允许 5 / 22 / 39；畸形/旧值回退 5，其余落到最近一档（向下取档，不越界）。"""
+    try:
+        n = int(round(float(value)))
+    except (TypeError, ValueError):
+        return DEFAULT_CONTINUE_FRAMES
+    if n <= CONTINUE_FRAME_OPTIONS[0]:
+        return CONTINUE_FRAME_OPTIONS[0]
+    best = CONTINUE_FRAME_OPTIONS[0]
+    for opt in CONTINUE_FRAME_OPTIONS:
+        if opt <= n:
+            best = opt
+    return best
+
+
+def _norm_continuation(item, frames=None):
+    """续接视频槽位配置 → {"path": str, "on": bool, "frames": 5|22|39}。"""
+    if isinstance(item, dict):
+        slot = _norm_slot(item)
+        raw_frames = item.get("frames", frames)
+    elif isinstance(item, str):
+        slot = _norm_slot(item)
+        raw_frames = frames
+    else:
+        slot = {"path": "", "on": True}
+        raw_frames = frames
+    slot["frames"] = normalize_continue_frames(
+        DEFAULT_CONTINUE_FRAMES if raw_frames is None else raw_frames
+    )
+    return slot
+
+
 def parse_hub_config(raw):
     """
     解析隐藏 widget `配置数据`。任何畸形输入都退化成「全部空槽 + 全开」，
@@ -227,7 +264,9 @@ def parse_hub_config(raw):
     存储格式：
         {"images": [{"path": "...", "on": true}, ... 9],
          "audios": [{"path": "...", "on": true}, ... 3],
-         "video": {"path": "...", "on": true}}
+         "video": {"path": "...", "on": true},
+         "continuation": {"path": "...", "on": true, "frames": 5}}
+    老工作流没有 continuation 字段时按「空槽、开关开、5 帧」处理。
     """
     data = {}
     if isinstance(raw, dict):
@@ -250,15 +289,22 @@ def parse_hub_config(raw):
         "images": out_images,
         "audios": out_audios,
         "video": _norm_slot(data.get("video")),
+        "continuation": _norm_continuation(data.get("continuation")),
     }
 
 
 def dump_hub_config(cfg):
     """规范化配置 → 紧凑 JSON（前端和后端用同一份结构）。"""
+    cont = cfg.get("continuation") or {"path": "", "on": True, "frames": DEFAULT_CONTINUE_FRAMES}
     return json.dumps({
         "images": [{"path": s["path"], "on": bool(s["on"])} for s in cfg["images"]],
         "audios": [{"path": s["path"], "on": bool(s["on"])} for s in cfg["audios"]],
         "video": {"path": cfg["video"]["path"], "on": bool(cfg["video"]["on"])},
+        "continuation": {
+            "path": cont["path"],
+            "on": bool(cont["on"]),
+            "frames": normalize_continue_frames(cont.get("frames")),
+        },
     }, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -351,8 +397,11 @@ def ref_video_frame_count(duration):
 # ComfyUI 才允许连线；实际传的是 Python tuple（20 个值），不会编码成 JSON。
 HUB_BUNDLE_TYPE = "DOGKING_H3_HUB"
 
-# 参考包里装 20 个原始值（参数 + 9 图 + 3 音频 + 视频画面 + 视频音频）。
-BUNDLE_SIZE = 6 + MAX_IMAGES + MAX_AUDIOS + 2
+# 参考包里装 23 个原始值：
+#   20 个基础值（参数 + 9 图 + 3 音频 + 参考视频画面 + 参考视频音频）
+#   + 3 个续接值（续接帧 IMAGE 或 None + 续接帧数 INT + 是否要续接 BOOLEAN）
+BASE_BUNDLE_SIZE = 6 + MAX_IMAGES + MAX_AUDIOS + 2
+BUNDLE_SIZE = BASE_BUNDLE_SIZE + 3
 
 OUTPUT_TYPES = (
     ("STRING", "INT", "INT", "INT", "INT", "INT")
@@ -360,6 +409,7 @@ OUTPUT_TYPES = (
     + ("AUDIO",) * MAX_AUDIOS
     + ("IMAGE", "AUDIO")
     + ("VIDEO",)
+    + ("IMAGE", "INT", "BOOLEAN")
 )
 
 OUTPUT_NAMES = (
@@ -367,6 +417,7 @@ OUTPUT_NAMES = (
     + tuple("参考图%d" % (i + 1) for i in range(MAX_IMAGES))
     + tuple("参考音频%d" % (i + 1) for i in range(MAX_AUDIOS))
     + ("参考视频", "视频音频", "参考视频（带音频）")
+    + ("续接帧", "续接帧数", "是否要续接")
 )
 
 TOTAL_OUTPUTS = len(OUTPUT_NAMES)
@@ -433,7 +484,7 @@ class DogkingH3RefHub:
                 "配置数据": ("STRING", {
                     "default": "",
                     "multiline": False,
-                    "tooltip": "内部字段：面板写的 9 图 / 3 音频 / 1 视频 的路径和启停开关（JSON）",
+                    "tooltip": "内部字段：面板写的 9 图 / 3 音频 / 参考视频 / 续接视频（路径、启停开关、续接帧数）的 JSON",
                 }),
             },
         }
@@ -444,10 +495,10 @@ class DogkingH3RefHub:
     CATEGORY = "dogking-tools"
     DESCRIPTION = (
         "H3 全能参考聚合：一采分辨率（比例/像素/对齐）+ 二采输出像素 + 参考图短边 + 视频时长帧数 + 提示词，"
-        "外加 9 个参考图槽位、3 个参考音频槽位、1 个参考视频槽位（点槽位选本机文件）。"
-        "每个槽位都有独立启用开关（关掉该路输出为 None）。节点本身只有 1 个「参考包」输出口，"
-        "接到「H3 输出聚合」节点即可展开成 20 路基础输出 + 1 路带音轨的 VIDEO 输出，"
-        "基础输出接 MiniMaxH3ReferenceToVideo，VIDEO 输出可接 SaveVideo 等视频节点。"
+        "外加 9 个参考图槽位、3 个参考音频槽位、1 个参考视频槽位、1 个续接视频槽位（点槽位选本机文件）。"
+        "每个槽位都有独立启用开关（关掉该路输出为 None）；续接视频可设末尾取 5 / 22 / 39 帧并带独立续接开关。"
+        "节点本身只有 1 个「参考包」输出口，接到「H3 输出聚合」节点即可展开成 20 路基础输出 + 1 路带音轨的 VIDEO + "
+        "续接帧 / 续接帧数 / 是否要续接，基础输出接 MiniMaxH3ReferenceToVideo，VIDEO 输出可接 SaveVideo 等视频节点。"
     )
 
     @classmethod
@@ -462,6 +513,7 @@ class DogkingH3RefHub:
             cfg = parse_hub_config(raw)
             paths = [s["path"] for s in cfg["images"]] + [s["path"] for s in cfg["audios"]]
             paths.append(cfg["video"]["path"])
+            paths.append(cfg["continuation"]["path"])
             for p in paths:
                 if not p:
                     continue
@@ -553,14 +605,40 @@ class DogkingH3RefHub:
             else:
                 video_note = "开（未选素材）"
 
+        # ---------- 续接视频（末尾取 5 / 22 / 39 帧给 AddGuide） ----------
+        ccfg = cfg["continuation"]
+        cont_frames = None
+        cont_count = 0
+        cont_will = False
+        cont_note = "关"
+        if ccfg["on"]:
+            if ccfg["path"]:
+                resolved = resolve_audio_path(ccfg["path"])
+                if not resolved:
+                    raise ValueError("续接视频找不到文件：%s" % ccfg["path"])
+                count = normalize_continue_frames(ccfg.get("frames"))
+                try:
+                    info = probe_video(resolved)
+                    tw, th = reference_video_decode_size(info.get("width"), info.get("height"))
+                    cont_frames = tail_frames(resolved, info.get("duration"), count, (tw, th))
+                except Exception as e:  # noqa: BLE001
+                    raise ValueError("续接视频读取失败（%s）：%s" % (ccfg["path"], e))
+                if cont_frames is None:
+                    raise ValueError("续接视频读取失败（%s）：未解到画面帧" % ccfg["path"])
+                cont_count = int(count)
+                cont_will = True
+                cont_note = "末尾 %d 帧 %d×%d" % (cont_count, tw, th)
+            else:
+                cont_note = "开（未选素材）"
+
         status = (
             "[dogking-tools] H3 全能参考聚合：一采 %d×%d（%.2fMP）· 二采 %d×%d（%.2fMP）· 帧数 %d（%.2fs）"
-            " · 参考短边 %d · 参考图 %d/9 · 参考音频 %d/3 · 参考视频 %s"
+            " · 参考短边 %d · 参考图 %d/9 · 参考音频 %d/3 · 参考视频 %s · 续接 %s"
         ) % (
             one_w, one_h, one_w * one_h / 1048576.0,
             two_w, two_h, two_w * two_h / 1000000.0,
             length, length / float(FPS), short_edge,
-            enabled_images, enabled_audios, video_note,
+            enabled_images, enabled_audios, video_note, cont_note,
         )
         print(status)
 
@@ -569,20 +647,21 @@ class DogkingH3RefHub:
             + tuple(image_outs)
             + tuple(audio_outs)
             + (v_frames, v_audio)
+            + (cont_frames, cont_count, cont_will)
         )
-        # 单输出口：把 20 个值打成内部 tuple 传给 DogkingH3RefHubOut。
+        # 单输出口：把 23 个值打成内部 tuple 传给 DogkingH3RefHubOut。
         return {"ui": {"dk_hub_status": [status]}, "result": (payload,)}
 
 
 class DogkingH3RefHubOut:
-    """H3 输出聚合：1 个「参考包」输入，展开成 20 路基础输出 + 1 路带音轨的 VIDEO 输出。"""
+    """H3 输出聚合：1 个「参考包」输入，展开成 20 路基础输出 + 1 路带音轨 VIDEO + 3 路续接输出。"""
 
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
                 "参考包": (HUB_BUNDLE_TYPE, {
-                    "tooltip": "连接 H3 全能参考聚合 的唯一输出口；这个节点负责把参考包拆成 20 路基础输出 + 1 路带音轨 VIDEO",
+                    "tooltip": "连接 H3 全能参考聚合 的唯一输出口；这个节点负责把参考包拆成 24 路输出（含带音轨 VIDEO 与续接输出）",
                 }),
             },
         }
@@ -594,7 +673,9 @@ class DogkingH3RefHubOut:
     DESCRIPTION = (
         "H3 输出聚合：接「H3 全能参考聚合」的单个「参考包」输出口，把 提示词 / 一采宽高 / 二采宽高 / 帧数 / "
         "参考图1~9 / 参考音频1~3 / 参考视频 / 视频音频 全部拆出来，直接接 MiniMaxH3ReferenceToVideo；"
-        "另多给 1 路「参考视频（带音频）」VIDEO 输出（画面 + 音轨打包，可接 SaveVideo 或任意 VIDEO 输入节点）。"
+        "另给 1 路「参考视频（带音频）」VIDEO 输出（画面 + 音轨打包，可接 SaveVideo 或任意 VIDEO 输入节点），"
+        "以及「续接帧」IMAGE（续接视频末尾 5/22/39 帧，可接 MiniMaxH3AddGuide.image）、"
+        "「续接帧数」INT（续接关闭或未选素材时为 0）、「是否要续接」BOOLEAN（续接开关开且已选续接视频时为 True）。"
     )
 
     def split(self, 参考包=None):
@@ -610,8 +691,10 @@ class DogkingH3RefHubOut:
                 "H3 输出聚合 收到 %d 个值，预期 %d 个（请连接 H3 全能参考聚合 的「参考包」输出口）"
                 % (len(values), BUNDLE_SIZE)
             )
-        video_obj = build_video_output(values[-2], values[-1])
-        return values + (video_obj,)
+        base_values = values[:BASE_BUNDLE_SIZE]
+        cont_values = values[BASE_BUNDLE_SIZE:]
+        video_obj = build_video_output(base_values[-2], base_values[-1])
+        return base_values + (video_obj,) + cont_values
 
 
 NODE_CLASS_MAPPINGS = {

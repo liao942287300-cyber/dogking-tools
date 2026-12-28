@@ -10,7 +10,10 @@ h3_ref_hub.py 测试（H3 全能参考聚合 + H3 输出聚合）
   ④ **短边限制** 参考图短边缩到指定值、长边等比、不裁不补。
   ⑤ **独立开关** 关掉的槽位输出 None，没素材也是 None。
   ⑥ **配置容错** 配置数据为空/畸形/老格式都不能让节点崩。
-  ⑦ **两段式接口** Hub 无输入口、只有 1 个参考包输出；输出聚合节点 1 进 21 出（20 路基础 + 1 路带音轨 VIDEO），逐位一致。
+  ⑦ **两段式接口** Hub 无输入口、只有 1 个参考包输出；输出聚合节点 1 进 24 出
+     （20 路基础 + 1 路带音轨 VIDEO + 续接帧 / 续接帧数 / 是否要续接），逐位一致。
+  ⑧ **续接视频** 独立开关 + 续接帧数只允许 5 / 22 / 39；开启时输出末尾 N 帧 IMAGE、帧数 INT、True；
+     关闭或空槽时输出 None / 0 / False，且关闭时不读取文件。
 """
 
 import importlib
@@ -49,9 +52,11 @@ hub = _load_pkg()
 
 IMG_OFFSET = 6
 AUD_OFFSET = IMG_OFFSET + hub.MAX_IMAGES
-VID_OFFSET = AUD_OFFSET + hub.MAX_AUDIOS
-BUNDLE_OUT = VID_OFFSET + 2     # 参考包里的 20 个原始值
-TOTAL_OUT = BUNDLE_OUT + 1      # 输出聚合节点多 1 路 VIDEO
+VID_OFFSET = AUD_OFFSET + hub.MAX_AUDIOS      # 18：参考视频 / 视频音频
+VIDEO_OUT = VID_OFFSET + 2                    # 20：带音轨 VIDEO 输出在拆包后的下标
+BUNDLE_OUT = VID_OFFSET + 2 + 3               # 23：参考包里的原始值（基础 20 + 续接 3）
+TOTAL_OUT = BUNDLE_OUT + 1                    # 24：输出聚合节点多 1 路 VIDEO
+CONT_OFFSET = TOTAL_OUT - 3                   # 21：续接帧 / 续接帧数 / 是否要续接
 
 
 # ---------------------------------------------------------------- 造素材
@@ -72,11 +77,12 @@ def _make_wav(path, seconds=0.25, rate=8000):
     return str(path)
 
 
-def _cfg(images=(), audios=(), video=None):
+def _cfg(images=(), audios=(), video=None, continuation=None):
     return json.dumps({
         "images": list(images),
         "audios": list(audios),
         "video": video or {"path": "", "on": True},
+        "continuation": continuation or {"path": "", "on": True, "frames": 5},
     })
 
 
@@ -208,6 +214,27 @@ def test_config_never_raises(raw):
     assert len(cfg["audios"]) == hub.MAX_AUDIOS
     assert all(s == {"path": "", "on": True} for s in cfg["images"])
     assert cfg["video"] == {"path": "", "on": True}
+    assert cfg["continuation"] == {"path": "", "on": True, "frames": 5}
+
+
+def test_config_continuation_normalized():
+    raw = json.dumps({
+        "continuation": {"path": "  D:/next.mp4  ", "on": "关", "frames": 30},
+    }, ensure_ascii=False)
+    cfg = hub.parse_hub_config(raw)
+    assert cfg["continuation"] == {"path": "D:/next.mp4", "on": False, "frames": 22}
+    # 纯字符串旧写法 + 畸形帧数
+    assert hub.parse_hub_config(json.dumps({"continuation": "a.mp4"}))["continuation"] == {
+        "path": "a.mp4", "on": True, "frames": 5}
+    assert hub.parse_hub_config(json.dumps({"continuation": {"frames": "abc"}}))["continuation"]["frames"] == 5
+
+
+@pytest.mark.parametrize("raw,want", [
+    (5, 5), (1, 5), (-3, 5), (21, 5), (22, 22), (30, 22),
+    (38, 22), (39, 39), (999, 39), ("22", 22), (None, 5), ("abc", 5),
+])
+def test_normalize_continue_frames(raw, want):
+    assert hub.normalize_continue_frames(raw) == want
 
 
 def test_config_plain_paths_and_switches():
@@ -229,8 +256,11 @@ def test_dump_roundtrip():
     cfg = hub.parse_hub_config("")
     cfg["images"][0] = {"path": "C:/a b/图.png", "on": False}
     cfg["video"] = {"path": "D:/v.mp4", "on": True}
+    cfg["continuation"] = {"path": "D:/next.mp4", "on": False, "frames": 39}
     back = hub.parse_hub_config(hub.dump_hub_config(cfg))
     assert back == cfg
+    dumped = json.loads(hub.dump_hub_config(cfg))
+    assert dumped["continuation"] == {"path": "D:/next.mp4", "on": False, "frames": 39}
 
 
 # ---------------------------------------------------------------- 节点接口
@@ -243,13 +273,14 @@ def test_node_interface_names():
     # Hub 本体：不要任何输入口，只保留 1 个参考包输出口
     assert hub.DogkingH3RefHub.RETURN_TYPES == (hub.HUB_BUNDLE_TYPE,)
     assert hub.DogkingH3RefHub.RETURN_NAMES == ("参考包",)
-    # 输出聚合节点：1 进 21 出（20 路基础输出 + 1 路带音轨 VIDEO）
+    # 输出聚合节点：1 进 24 出（20 路基础 + 1 路带音轨 VIDEO + 3 路续接）
     out_in = hub.DogkingH3RefHubOut.INPUT_TYPES()["required"]
     assert list(out_in) == ["参考包"]
     assert out_in["参考包"][0] == hub.HUB_BUNDLE_TYPE
     assert len(hub.DogkingH3RefHubOut.RETURN_TYPES) == TOTAL_OUT
     assert len(hub.DogkingH3RefHubOut.RETURN_NAMES) == TOTAL_OUT
-    assert hub.DogkingH3RefHubOut.RETURN_TYPES[-1] == "VIDEO"
+    assert hub.DogkingH3RefHubOut.RETURN_TYPES[VIDEO_OUT] == "VIDEO"
+    assert hub.DogkingH3RefHubOut.RETURN_TYPES[CONT_OFFSET:] == ("IMAGE", "INT", "BOOLEAN")
     assert hub.DogkingH3RefHubOut.RETURN_NAMES[:6] == (
         "提示词", "一采宽", "一采高", "二采宽", "二采高", "帧数")
     assert hub.DogkingH3RefHubOut.RETURN_NAMES[IMG_OFFSET] == "参考图1"
@@ -257,7 +288,7 @@ def test_node_interface_names():
     assert hub.DogkingH3RefHubOut.RETURN_NAMES[AUD_OFFSET] == "参考音频1"
     assert hub.DogkingH3RefHubOut.RETURN_NAMES[AUD_OFFSET + 2] == "参考音频3"
     assert hub.DogkingH3RefHubOut.RETURN_NAMES[VID_OFFSET:] == (
-        "参考视频", "视频音频", "参考视频（带音频）")
+        "参考视频", "视频音频", "参考视频（带音频）", "续接帧", "续接帧数", "是否要续接")
     assert "DogkingH3RefHub" in hub.NODE_CLASS_MAPPINGS
     assert "DogkingH3RefHubOut" in hub.NODE_CLASS_MAPPINGS
 
@@ -295,8 +326,9 @@ def test_execute_empty_returns_none_everywhere(tmp_path):
     assert length == 243
     assert res[IMG_OFFSET:AUD_OFFSET] == (None,) * 9
     assert res[AUD_OFFSET:VID_OFFSET] == (None,) * 3
-    assert res[VID_OFFSET:] == (None, None, None)
+    assert res[VID_OFFSET:] == (None, None, None, None, 0, False)
     assert "一采 1056×608" in status and "243" in status
+    assert "续接 开（未选素材）" in status
 
 
 def test_hub_returns_single_bundle_and_output_node_unpacks(tmp_path):
@@ -305,13 +337,15 @@ def test_hub_returns_single_bundle_and_output_node_unpacks(tmp_path):
     assert isinstance(bundle, tuple) and len(bundle) == BUNDLE_OUT
     out = hub.DogkingH3RefHubOut()
     unpacked = out.split(参考包=bundle)
-    assert unpacked[:BUNDLE_OUT] == bundle and unpacked[-1] is None
+    assert unpacked[:VIDEO_OUT] == bundle[:VIDEO_OUT]
+    assert unpacked[VIDEO_OUT] is None
+    assert unpacked[CONT_OFFSET:] == bundle[VIDEO_OUT:]
     assert out.split(参考包={"outputs": bundle}) == unpacked
 
 
 def test_output_node_rejects_bad_bundle():
     out = hub.DogkingH3RefHubOut()
-    for bad in (None, "not a bundle", (1, 2, 3), (1,) * TOTAL_OUT, {"x": 1}):
+    for bad in (None, "not a bundle", (1, 2, 3), (1,) * (BUNDLE_OUT - 1), (1,) * TOTAL_OUT, {"x": 1}):
         with pytest.raises(ValueError):
             out.split(参考包=bad)
 
@@ -319,21 +353,22 @@ def test_output_node_rejects_bad_bundle():
 def test_output_node_video_output_bundles_frames_and_audio():
     frames = torch.rand(5, 64, 64, 3)
     audio = {"waveform": torch.zeros(1, 4000, 2), "sample_rate": 8000}
-    bundle = (None,) * VID_OFFSET + (frames, audio)
+    bundle = (None,) * VID_OFFSET + (frames, audio) + (None, 0, False)
     res = hub.DogkingH3RefHubOut().split(参考包=bundle)
     assert len(res) == TOTAL_OUT
-    assert res[:BUNDLE_OUT] == bundle
-    comps = res[-1].get_components()
+    assert res[:VIDEO_OUT] == bundle[:VIDEO_OUT]
+    comps = res[VIDEO_OUT].get_components()
     assert tuple(comps.images.shape) == (5, 64, 64, 3)
     assert comps.frame_rate == 24
     assert comps.audio is not None and comps.audio["sample_rate"] == 8000
     assert tuple(comps.audio["waveform"].shape) == (1, 4000, 2)
+    assert res[CONT_OFFSET:] == (None, 0, False)
 
 
 def test_output_node_video_output_supports_silent_video():
     frames = torch.zeros(5, 32, 32, 3)
-    bundle = (None,) * VID_OFFSET + (frames, None)
-    video = hub.DogkingH3RefHubOut().split(参考包=bundle)[-1]
+    bundle = (None,) * VID_OFFSET + (frames, None) + (None, 0, False)
+    video = hub.DogkingH3RefHubOut().split(参考包=bundle)[VIDEO_OUT]
     comps = video.get_components()
     assert comps.audio is None and tuple(comps.images.shape) == (5, 32, 32, 3)
 
@@ -350,9 +385,10 @@ def test_execute_video_slot_builds_video_with_audio(tmp_path, monkeypatch):
     res, status = _run(配置数据=_cfg(video={"path": str(vpath), "on": True}))
     assert tuple(res[VID_OFFSET].shape) == (22, 64, 64, 3)
     assert res[VID_OFFSET + 1]["sample_rate"] == 8000
-    comps = res[-1].get_components()
+    comps = res[VIDEO_OUT].get_components()
     assert tuple(comps.images.shape) == (22, 64, 64, 3)
     assert comps.frame_rate == 24 and comps.audio["sample_rate"] == 8000
+    assert res[CONT_OFFSET:] == (None, 0, False)
     assert "音轨" in status
 
 
@@ -377,7 +413,7 @@ def test_execute_files_and_switches(tmp_path):
     assert isinstance(auds[0], dict) and "waveform" in auds[0]
     assert auds[0]["sample_rate"] == 8000
     assert auds[1] is None and auds[2] is None
-    assert res[VID_OFFSET:] == (None, None, None)
+    assert res[VID_OFFSET:] == (None, None, None, None, 0, False)
     assert "参考图 1/9" in status and "参考音频 1/3" in status
 
 
@@ -392,11 +428,12 @@ def test_empty_path_slot_is_none_even_when_on():
         images=[{"path": "", "on": True}],
         audios=[{"path": "", "on": True}],
         video={"path": "", "on": True},
+        continuation={"path": "", "on": True, "frames": 22},
     )
     res, _ = _run(配置数据=cfg)
     assert res[IMG_OFFSET:AUD_OFFSET] == (None,) * 9
     assert res[AUD_OFFSET:VID_OFFSET] == (None,) * 3
-    assert res[VID_OFFSET:] == (None, None, None)
+    assert res[VID_OFFSET:] == (None, None, None, None, 0, False)
 
 
 def test_missing_file_raises_clear_error(tmp_path):
@@ -409,6 +446,83 @@ def test_missing_file_raises_clear_error(tmp_path):
     cfg = _cfg(video={"path": str(tmp_path / "missing.mp4"), "on": True})
     with pytest.raises(ValueError, match="参考视频"):
         _run(配置数据=cfg)
+    cfg = _cfg(continuation={"path": str(tmp_path / "missing_next.mp4"), "on": True, "frames": 5})
+    with pytest.raises(ValueError, match="续接视频"):
+        _run(配置数据=cfg)
+
+
+def test_execute_continuation_tail_frames(tmp_path, monkeypatch):
+    cpath = tmp_path / "next.mp4"
+    cpath.write_bytes(b"fake")
+    monkeypatch.setattr(hub, "resolve_audio_path", lambda p: p if os.path.isfile(p) else None)
+    monkeypatch.setattr(hub, "probe_video", lambda p: {
+        "width": 64, "height": 64, "duration": 3.0, "has_audio": True})
+    calls = {}
+
+    def fake_tail(path, end_time, count, size):
+        calls.update(path=path, end_time=end_time, count=count, size=size)
+        return torch.rand(count, size[1], size[0], 3)
+
+    monkeypatch.setattr(hub, "tail_frames", fake_tail)
+    monkeypatch.setattr(hub, "decode_frames", lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应整段解码")))
+    res, status = _run(配置数据=_cfg(continuation={"path": str(cpath), "on": True, "frames": 22}))
+    assert calls["count"] == 22 and calls["end_time"] == 3.0 and calls["size"] == (64, 64)
+    cont = res[CONT_OFFSET]
+    assert tuple(cont.shape) == (22, 64, 64, 3)
+    assert res[CONT_OFFSET + 1] == 22 and res[CONT_OFFSET + 2] is True
+    assert "续接 末尾 22 帧 64×64" in status
+
+
+@pytest.mark.parametrize("frames,shape0", [(5, 5), (22, 22), (39, 39)])
+def test_execute_continuation_all_frame_options(tmp_path, monkeypatch, frames, shape0):
+    cpath = tmp_path / "next.mp4"
+    cpath.write_bytes(b"fake")
+    monkeypatch.setattr(hub, "resolve_audio_path", lambda p: p if os.path.isfile(p) else None)
+    monkeypatch.setattr(hub, "probe_video", lambda p: {
+        "width": 32, "height": 32, "duration": 3.0, "has_audio": False})
+    monkeypatch.setattr(hub, "tail_frames", lambda path, end_time, count, size:
+                        torch.rand(count, size[1], size[0], 3))
+    res, _ = _run(配置数据=_cfg(continuation={"path": str(cpath), "on": True, "frames": frames}))
+    assert tuple(res[CONT_OFFSET].shape) == (shape0, 32, 32, 3)
+    assert res[CONT_OFFSET + 1] == frames and res[CONT_OFFSET + 2] is True
+
+
+def test_continuation_switch_off_skips_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub, "resolve_audio_path",
+                        lambda p: (_ for _ in ()).throw(AssertionError("关闭续接开关不应读取文件")))
+    monkeypatch.setattr(hub, "tail_frames",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("关闭续接开关不应解码")))
+    res, status = _run(配置数据=_cfg(
+        continuation={"path": str(tmp_path / "missing_next.mp4"), "on": False, "frames": 39}))
+    assert res[CONT_OFFSET:] == (None, 0, False)
+    assert "续接 关" in status
+
+
+def test_continuation_switch_on_without_file_outputs_false(monkeypatch):
+    monkeypatch.setattr(hub, "tail_frames",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("空槽不应解码")))
+    res, status = _run(配置数据=_cfg(continuation={"path": "", "on": True, "frames": 22}))
+    assert res[CONT_OFFSET:] == (None, 0, False)
+    assert "续接 开（未选素材）" in status
+
+
+def test_continuation_tail_failure_raises(tmp_path, monkeypatch):
+    cpath = tmp_path / "bad.mp4"
+    cpath.write_bytes(b"fake")
+    monkeypatch.setattr(hub, "resolve_audio_path", lambda p: p if os.path.isfile(p) else None)
+    monkeypatch.setattr(hub, "probe_video", lambda p: {"width": 64, "height": 64, "duration": 1.0})
+    monkeypatch.setattr(hub, "tail_frames", lambda *a, **k: None)
+    with pytest.raises(ValueError, match="续接视频读取失败"):
+        _run(配置数据=_cfg(continuation={"path": str(cpath), "on": True, "frames": 5}))
+
+
+def test_continuation_bundle_values_pass_through_output_node():
+    frames = torch.rand(39, 32, 32, 3)
+    bundle = (None,) * VIDEO_OUT + (frames, 39, True)
+    res = hub.DogkingH3RefHubOut().split(参考包=bundle)
+    assert len(res) == TOTAL_OUT
+    assert res[CONT_OFFSET] is frames
+    assert res[CONT_OFFSET + 1] == 39 and res[CONT_OFFSET + 2] is True
 
 
 def test_disabled_missing_file_does_not_raise(tmp_path):
