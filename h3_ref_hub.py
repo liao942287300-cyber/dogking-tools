@@ -215,13 +215,15 @@ def _as_bool(value, default=True):
 
 
 def _norm_slot(item):
-    """一张槽位配置 → {"path": str, "on": bool}。兼容纯字符串写法。"""
+    """一张槽位配置 → {"path": str, "on": bool}。兼容纯字符串写法。
+    空槽（没有 path）一律视为关闭，避免界面开关是灰关但状态文字显示「开」。"""
     if isinstance(item, dict):
         path = str(item.get("path") or "").strip()
-        return {"path": path, "on": _as_bool(item.get("on"), True)}
+        return {"path": path, "on": _as_bool(item.get("on"), True) if path else False}
     if isinstance(item, str):
-        return {"path": item.strip(), "on": True}
-    return {"path": "", "on": True}
+        path = item.strip()
+        return {"path": path, "on": bool(path)}
+    return {"path": "", "on": False}
 
 
 def normalize_continue_frames(value):
@@ -248,7 +250,7 @@ def _norm_continuation(item, frames=None):
         slot = _norm_slot(item)
         raw_frames = frames
     else:
-        slot = {"path": "", "on": True}
+        slot = {"path": "", "on": False}
         raw_frames = frames
     slot["frames"] = normalize_continue_frames(
         DEFAULT_CONTINUE_FRAMES if raw_frames is None else raw_frames
@@ -258,7 +260,7 @@ def _norm_continuation(item, frames=None):
 
 def parse_hub_config(raw):
     """
-    解析隐藏 widget `配置数据`。任何畸形输入都退化成「全部空槽 + 全开」，
+    解析隐藏 widget `配置数据`。任何畸形输入都退化成「全部空槽 + 全关」，
     绝不抛异常 —— 老工作流没这个字段时节点必须照常能开。
 
     存储格式：
@@ -266,7 +268,7 @@ def parse_hub_config(raw):
          "audios": [{"path": "...", "on": true}, ... 3],
          "video": {"path": "...", "on": true},
          "continuation": {"path": "...", "on": true, "frames": 5}}
-    老工作流没有 continuation 字段时按「空槽、开关开、5 帧」处理。
+    空槽（path 为空）一律规范成 on=false；老工作流没有 continuation 字段时按「空槽、关、5 帧」处理。
     """
     data = {}
     if isinstance(raw, dict):
@@ -281,9 +283,9 @@ def parse_hub_config(raw):
 
     images = data.get("images") if isinstance(data.get("images"), list) else []
     audios = data.get("audios") if isinstance(data.get("audios"), list) else []
-    out_images = [_norm_slot(images[i]) if i < len(images) else {"path": "", "on": True}
+    out_images = [_norm_slot(images[i]) if i < len(images) else {"path": "", "on": False}
                   for i in range(MAX_IMAGES)]
-    out_audios = [_norm_slot(audios[i]) if i < len(audios) else {"path": "", "on": True}
+    out_audios = [_norm_slot(audios[i]) if i < len(audios) else {"path": "", "on": False}
                   for i in range(MAX_AUDIOS)]
     return {
         "images": out_images,
@@ -295,7 +297,7 @@ def parse_hub_config(raw):
 
 def dump_hub_config(cfg):
     """规范化配置 → 紧凑 JSON（前端和后端用同一份结构）。"""
-    cont = cfg.get("continuation") or {"path": "", "on": True, "frames": DEFAULT_CONTINUE_FRAMES}
+    cont = cfg.get("continuation") or {"path": "", "on": False, "frames": DEFAULT_CONTINUE_FRAMES}
     return json.dumps({
         "images": [{"path": s["path"], "on": bool(s["on"])} for s in cfg["images"]],
         "audios": [{"path": s["path"], "on": bool(s["on"])} for s in cfg["audios"]],
@@ -603,7 +605,7 @@ class DogkingH3RefHub:
                 video_note = "文件 %d 帧 %d×%d%s" % (
                     int(v_frames.shape[0]), tw, th, " + 音轨" if v_audio is not None else "（无音轨）")
             else:
-                video_note = "开（未选素材）"
+                video_note = "关（未选素材）"
 
         # ---------- 续接视频（末尾取 5 / 22 / 39 帧给 AddGuide） ----------
         ccfg = cfg["continuation"]
@@ -629,7 +631,7 @@ class DogkingH3RefHub:
                 cont_will = True
                 cont_note = "末尾 %d 帧 %d×%d" % (cont_count, tw, th)
             else:
-                cont_note = "开（未选素材）"
+                cont_note = "关（未选素材）"
 
         status = (
             "[dogking-tools] H3 全能参考聚合：一采 %d×%d（%.2fMP）· 二采 %d×%d（%.2fMP）· 帧数 %d（%.2fs）"

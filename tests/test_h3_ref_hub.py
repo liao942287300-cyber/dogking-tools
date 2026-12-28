@@ -212,9 +212,9 @@ def test_config_never_raises(raw):
     cfg = hub.parse_hub_config(raw)
     assert len(cfg["images"]) == hub.MAX_IMAGES
     assert len(cfg["audios"]) == hub.MAX_AUDIOS
-    assert all(s == {"path": "", "on": True} for s in cfg["images"])
-    assert cfg["video"] == {"path": "", "on": True}
-    assert cfg["continuation"] == {"path": "", "on": True, "frames": 5}
+    assert all(s == {"path": "", "on": False} for s in cfg["images"])
+    assert cfg["video"] == {"path": "", "on": False}
+    assert cfg["continuation"] == {"path": "", "on": False, "frames": 5}
 
 
 def test_config_continuation_normalized():
@@ -328,7 +328,9 @@ def test_execute_empty_returns_none_everywhere(tmp_path):
     assert res[AUD_OFFSET:VID_OFFSET] == (None,) * 3
     assert res[VID_OFFSET:] == (None, None, None, None, 0, False)
     assert "一采 1056×608" in status and "243" in status
-    assert "续接 开（未选素材）" in status
+    assert "参考视频 关" in status
+    assert "续接 关" in status
+    assert "开（未选素材）" not in status
 
 
 def test_hub_returns_single_bundle_and_output_node_unpacks(tmp_path):
@@ -503,7 +505,9 @@ def test_continuation_switch_on_without_file_outputs_false(monkeypatch):
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("空槽不应解码")))
     res, status = _run(配置数据=_cfg(continuation={"path": "", "on": True, "frames": 22}))
     assert res[CONT_OFFSET:] == (None, 0, False)
-    assert "续接 开（未选素材）" in status
+    assert "参考视频 关" in status
+    assert "续接 关" in status
+    assert "开（未选素材）" not in status
 
 
 def test_continuation_tail_failure_raises(tmp_path, monkeypatch):

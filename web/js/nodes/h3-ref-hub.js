@@ -248,10 +248,14 @@ function normalizeCfg(raw) {
   }
   const slot = (item) => {
     if (item && typeof item === "object") {
-      return { path: String(item.path || "").trim(), on: item.on === undefined ? true : truthy(item.on) };
+      const path = String(item.path || "").trim();
+      return { path, on: path ? (item.on === undefined ? true : truthy(item.on)) : false };
     }
-    if (typeof item === "string") return { path: item.trim(), on: true };
-    return { path: "", on: true };
+    if (typeof item === "string") {
+      const path = item.trim();
+      return { path, on: !!path };
+    }
+    return { path: "", on: false };
   };
   const images = Array.isArray(data.images) ? data.images : [];
   const audios = Array.isArray(data.audios) ? data.audios : [];
@@ -2237,6 +2241,7 @@ class H3RefHubPanel {
     if (!c.path) return;
     try { this.ui.contTile?.video?.pause(); } catch (err) { /* 忽略 */ }
     c.path = "";
+    c.on = false;
     this.contFailed = "";
     this.commitConfig();
     this.renderContinue();
@@ -2290,6 +2295,7 @@ class H3RefHubPanel {
     const slot = this.cfg.images[i];
     if (!slot.path) return;
     slot.path = "";
+    slot.on = false;
     this.commitConfig();
     this.renderImages();
     this.updateCounts();
@@ -2301,6 +2307,7 @@ class H3RefHubPanel {
     if (!slot.path) return;
     if (this.playingAudio === i) this.stopAudio();
     slot.path = "";
+    slot.on = false;
     this.commitConfig();
     this.renderAudios();
     this.updateCounts();
@@ -2311,6 +2318,7 @@ class H3RefHubPanel {
     const slot = this.cfg.video;
     if (!slot.path) return;
     slot.path = "";
+    slot.on = false;
     this.videoFailed = "";
     this.commitConfig();
     this.renderVideo();
