@@ -11,6 +11,7 @@
  */
 
 import { hideWidgetAsData } from "../lib/ui.js";
+import { t } from "../lib/i18n.js";
 
 const comfyAPI = window.comfyAPI || {};
 const app = comfyAPI.app?.app;

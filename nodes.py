@@ -141,36 +141,13 @@ def _clean_path_string(path):
 
 def _resolve_path(path):
     """
-    把用户填的路径解析成真实路径（图片文件夹/手动拖图等旧功能用）。
+    把用户填的路径解析成 input 目录内的真实路径（图片文件夹/手动拖图用）。
 
-    常见脏输入（都会让 os.path.isabs 判错、被当成相对路径拼到 input 下）：
-      · 从别处复制带首尾引号
-      · 开头粘了 BOM / 零宽字符 —— strip() 去不掉，必须显式清
-      · 中文输入法打出的全角冒号
-      · 正斜杠反斜杠混用
-
-    绝对路径（有盘符 / UNC）原样用，其余按 ComfyUI 的 input 目录解析。
+    注册审核要求：只允许 input 目录内的相对路径，禁止盘符 / UNC / 根路径 / .. 越狱
+    （共享工作流不能借此读取主机任意文件夹）。绝对路径一律拒绝，返回空串。
     """
-    raw = path
-    path = _clean_path_string(path)
-    if not path:
-        return ""
-
-    # 有盘符（C:\ / C:/）或 UNC（\\server）→ 绝对路径，直接用
-    if re.match(r"^[A-Za-z]:[\\/]", path) or path.startswith("\\\\") or path.startswith("//"):
-        real = os.path.normpath(path)
-    elif path.startswith("\\") or path.startswith("/"):
-        real = os.path.normpath(path)
-    else:
-        try:
-            import folder_paths
-            real = os.path.normpath(os.path.join(folder_paths.get_input_directory(), path))
-        except Exception:
-            real = os.path.abspath(path)
-
-    if real != raw:
-        print(f"[dogking-tools] 路径解析：{raw!r} -> {real!r}")
-    return real
+    real, _err = _resolve_confined(path, want_dir=True)
+    return real or ""
 
 
 # 提示词文件只允许从 ComfyUI input 目录读取（禁止盘符 / UNC / 根路径 / .. 越狱）。
@@ -190,15 +167,22 @@ def _input_directory():
         return os.path.realpath(os.path.join(os.getcwd(), "input"))
 
 
-def _resolve_input_file(path):
+def _resolve_confined(path, exts=None, want_dir=False):
     """
-    严格解析提示词文件路径：必须是 ComfyUI input 目录内的相对路径。
+    严格解析媒体/文件路径：必须是 ComfyUI input 目录内的相对路径。
 
-    @returns {(str|None, str|None)} 真实绝对路径 / 错误信息（不包含用户路径和 OS 错误）
+    注册审核要求：共享工作流不能通过路径读取主机任意文件，Windows 上尤其不能
+    用 UNC 路径触发凭据连接。所有读媒体的节点/路由都走这里，禁止盘符 / UNC /
+    根锚定 / .. 越狱，realpath + commonpath 双重 containment（符号链接也拦）。
+
+    @param {str} path 用户填的路径（只接受相对 input 的相对路径）
+    @param {set|None} exts 允许的扩展名集合；None 表示不限扩展名（文件夹用）
+    @param {bool} want_dir 仅影响空输入时的提示文案
+    @returns {(str|None, str|None)} 真实绝对路径 / 错误信息（不含用户路径和 OS 错误）
     """
     cleaned = _clean_path_string(path)
     if not cleaned:
-        return None, "请先选择提示词文件"
+        return None, ("请先选择文件夹" if want_dir else "请先选择文件")
 
     # 明确拒绝盘符、UNC、根锚定路径和 Windows 设备路径（必须在拼路径前做字符串检查）
     if (
@@ -215,8 +199,8 @@ def _resolve_input_file(path):
         return None, "只允许读取 input 目录内的相对路径"
 
     rel = os.path.join(*parts)
-    if os.path.splitext(rel)[1].lower() not in _PROMPT_EXTS:
-        return None, "只支持 txt / csv 提示词文件"
+    if exts is not None and os.path.splitext(rel)[1].lower() not in exts:
+        return None, "不支持的文件类型"
 
     root = _input_directory()
     real = os.path.realpath(os.path.join(root, rel))
@@ -229,6 +213,21 @@ def _resolve_input_file(path):
     if not inside:
         return None, "只允许读取 input 目录内的相对路径"
     return real, None
+
+
+def _resolve_input_file(path):
+    """
+    严格解析提示词文件路径：必须是 ComfyUI input 目录内的相对 txt / csv。
+
+    @returns {(str|None, str|None)} 真实绝对路径 / 错误信息（不包含用户路径和 OS 错误）
+    """
+    cleaned = _clean_path_string(path)
+    if not cleaned:
+        return None, "请先选择提示词文件"
+    real, err = _resolve_confined(path, _PROMPT_EXTS)
+    if err == "不支持的文件类型":
+        return None, "只支持 txt / csv 提示词文件"
+    return real, err
 
 
 def read_prompts(path):
@@ -490,14 +489,14 @@ def list_images(folder, sort_mode=SORT_NUMERIC):
     """
     real = _resolve_path(folder)
     if not real:
-        return [], "请先选择图片文件夹"
+        return [], "请先选择 input 目录内的图片文件夹"
     if not os.path.isdir(real):
-        return [], f"文件夹不存在：{real}"
+        return [], "文件夹不存在或不在 input 目录内"
 
     try:
         names = os.listdir(real)
-    except Exception as e:
-        return [], f"读取文件夹失败：{e}"
+    except Exception:
+        return [], "读取文件夹失败"
 
     files = []
     for name in names:
@@ -508,10 +507,12 @@ def list_images(folder, sort_mode=SORT_NUMERIC):
             files.append(name)
 
     if not files:
-        return [], f"文件夹里没有图片：{real}"
+        return [], "文件夹里没有图片"
 
     files = _sort_names(files, sort_mode)
-    return [os.path.join(real, name) for name in files], None
+    # 统一返回相对 input 的相对路径：节点内部再喂给受限的 _load_image_safe 才不会越狱被拒
+    rel_dir = os.path.relpath(real, _input_directory()).replace("\\", "/")
+    return [f"{rel_dir}/{name}" for name in files], None
 
 
 def _parse_manual_list(raw):
@@ -556,22 +557,24 @@ def collect_images(folder, sort_mode, manual_raw):
     用户经常既选一个文件夹、又额外拖几张图进来，所以是合并而不是二选一。
     排序只作用于文件夹扫描出来的那部分，手动列表保持拖入顺序。
 
-    @returns {(list[str], str|None)} 绝对路径列表 / 错误信息
+    @returns {(list[str], str|None)} 相对 input 的相对路径列表 / 错误信息
     """
     paths, err = [], None
     if (folder or "").strip():
         paths, err = list_images(folder, sort_mode)
 
+    root = _input_directory()
     seen = {os.path.normcase(os.path.normpath(p)) for p in paths}
     for rel in _parse_manual_list(manual_raw):
         real = _resolve_path(rel)
         if not real:
             continue
-        key = os.path.normcase(os.path.normpath(real))
+        relp = os.path.relpath(real, root).replace("\\", "/")
+        key = os.path.normcase(os.path.normpath(relp))
         if key in seen:
             continue
         seen.add(key)
-        paths.append(real)
+        paths.append(relp)
 
     if not paths:
         # 文件夹报错、又没有手动图片 → 把文件夹的错误抛给用户；
@@ -606,14 +609,14 @@ def _load_image_safe(path):
     """
     读一张图 → [1, H, W, 3] 的 float32 tensor（值域 0-1）。
 
-    @param {str} path 图片路径（绝对路径，或相对 input 目录）
+    @param {str} path 图片路径（仅限相对 input 目录的相对路径）
     @returns {(tensor|None, str|None)} tensor / 错误原因
     """
     real = _resolve_path(path)
     if not real:
-        return _blank_image(), "图片路径是空的"
+        return _blank_image(), "图片路径是空的或不在 input 目录内"
     if not os.path.isfile(real):
-        return _blank_image(), f"图片不存在：{real}"
+        return _blank_image(), "图片不存在"
 
     try:
         from PIL import Image, ImageOps

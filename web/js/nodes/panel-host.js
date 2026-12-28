@@ -15,6 +15,7 @@
  */
 
 import { PvPanel } from "../lib/panel.js";
+import { t } from "../lib/i18n.js";
 import {
   PANEL_H,
   drawBadge,
@@ -769,7 +770,7 @@ export function writeSelection(widget, selected) {
  */
 export function syncCollapseButton(widget, collapsed) {
   if (!widget) return;
-  widget.name = collapsed ? "展开面板" : "收起面板";
+  widget.name = collapsed ? t("展开面板", "Expand Panel") : t("收起面板", "Collapse Panel");
 }
 
 export { isWidgetHidden };

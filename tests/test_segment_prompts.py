@@ -82,14 +82,19 @@ def test_bare_array_and_duration_accumulate():
 def test_code_fence_inside_prose():
     """md 里裹 ```json，前后还有说明文字，也要抽出 JSON。"""
     folder = _tmpdir()
+    # 注册审核后 load_prompt_file 只读 input 内相对路径：把 input 根指到临时目录，
+    # 并让 sp 内部 `from nodes import _resolve_confined` 命中同一个 nodes 实例
+    nodes = _load("nodes", "nodes")
+    sys.modules["nodes"] = nodes
+    nodes._INPUT_ROOT_OVERRIDE = folder
     text = (
         "下面就是分段提示词文件：\n\n```json\n"
         '{"segments":[{"prompt":"甲","start":0,"end":3.8},'
         '{"prompt":"乙","video":"seg_002.mp4"}]}\n'
         "```\n\n导入节点即可。\n"
     )
-    path = _write(folder, "prompts.md", text)
-    data = sp.load_prompt_file(path)
+    _write(folder, "prompts.md", text)
+    data = sp.load_prompt_file("prompts.md")
     assert data["format"] == sp.PROMPT_FORMAT
     assert [seg["prompt"] for seg in data["segments"]] == ["甲", "乙"]
     # 只写 video 的段必须留下（时间交给 clamp），不能被丢掉

@@ -13,6 +13,7 @@
 
 import { app } from "../lib/api.js";
 import { hideWidgetAsData } from "../lib/ui.js";
+import { t } from "../lib/i18n.js";
 import {
   createPanelHost,
   readSelection,
@@ -75,7 +76,7 @@ function setupVault(node) {
       const one = selected.length ? [selected[0]] : [];
       const count = writeSelection(selW, one);
       updateSelBadge(node, count);
-      host.setStatus(count ? `已选 1 条` : "未选择词条");
+      host.setStatus(count ? t("已选 1 条", "1 selected") : t("未选择词条", "No entry selected"));
     },
     onChange: (selected) => {
       updateSelBadge(node, selected.length);
@@ -83,7 +84,7 @@ function setupVault(node) {
   });
   node.__dkHost = host;
 
-  const collapseBtn = node.addWidget("button", "收起面板", null, () => {
+  const collapseBtn = node.addWidget("button", t("收起面板", "Collapse Panel"), null, () => {
     const collapsed = host.toggleCollapsed();
     syncCollapseButton(collapseBtn, collapsed);
   });
@@ -125,7 +126,7 @@ function restoreVault(node) {
       }
     });
     syncCollapseButton(node.__dkCollapseBtn, false);
-    host.setStatus(sel.ids.length ? `已选 1 条` : "");
+    host.setStatus(sel.ids.length ? t("已选 1 条", "1 selected") : "");
   }
 }
 

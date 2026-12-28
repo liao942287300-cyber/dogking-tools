@@ -29,6 +29,7 @@ const app = comfyAPI.app?.app;
 const api = comfyAPI.api?.api;
 
 import { skinGlassNode } from "../lib/glass-node.js";
+import { t } from "../lib/i18n.js";
 
 const NODE_NAME = "DogkingH3RefHub";
 const OUT_NODE_NAME = "DogkingH3RefHubOut";
@@ -908,7 +909,7 @@ class H3RefHubPanel {
   idxLabel(kind, i) {
     if (kind === "image") return `参考图 ${i + 1}`;
     if (kind === "audio") return `音频 ${i + 1}`;
-    return "参考视频";
+    return t("参考视频", "Reference video");
   }
 
   /* ---------------- 搭 DOM ---------------- */
@@ -920,7 +921,7 @@ class H3RefHubPanel {
     // --- 顶部状态条 ---
     const top = el("div", "hub-top");
     const brand = el("div", "hub-brand");
-    brand.append(el("span", "hub-logo", "H3"), el("span", "hub-title", "全能参考聚合"), el("span", "hub-sub", "REF HUB"));
+    brand.append(el("span", "hub-logo", "H3"), el("span", "hub-title", t("全能参考聚合", "Reference Hub")), el("span", "hub-sub", "REF HUB"));
     const chips = el("div", "hub-chips");
     const mkChip = (cls) => {
       const c = el("span", "chip " + cls);
@@ -942,7 +943,7 @@ class H3RefHubPanel {
     const ratioCard = el("section", "hub-card card-ratio");
     const ratioHead = el("div", "card-h");
     ratioHead.append(el("span", "hd"), el("span", "en", "RATIO"));
-    ratioHead.firstChild.append(el("i", "ico"), document.createTextNode("画面比例"));
+    ratioHead.firstChild.append(el("i", "ico"), document.createTextNode(t("画面比例", "Aspect ratio")));
     const ratioGrid = el("div", "ratio-grid");
     this.ui.ratioBtns = [];
     for (const item of RATIO_BUTTONS) {
@@ -961,13 +962,13 @@ class H3RefHubPanel {
     const oneCard = el("section", "hub-card card-one");
     const oneHead = el("div", "card-h");
     const oneHd = el("span", "hd");
-    oneHd.append(el("i", "ico"), document.createTextNode("一采分辨率"));
+    oneHd.append(el("i", "ico"), document.createTextNode(t("一采分辨率", "First-pass resolution")));
     oneHead.append(oneHd, el("span", "en", "PASS 1"));
     const mpField = el("div", "hub-field");
     const mpInput = el("input");
     mpInput.type = "number"; mpInput.step = "0.01"; mpInput.min = "0.05"; mpInput.max = "16";
     const mpUnit = el("span", "unit", "MP");
-    mpField.append(el("label", "", "像素"), mpInput, mpUnit);
+    mpField.append(el("label", "", t("像素", "MP")), mpInput, mpUnit);
     const multField = el("div", "hub-field");
     const multSel = el("select");
     for (const m of MULTIPLE_OPTIONS) {
@@ -975,7 +976,7 @@ class H3RefHubPanel {
       opt.value = String(m);
       multSel.appendChild(opt);
     }
-    multField.append(el("label", "", "对齐"), multSel);
+    multField.append(el("label", "", t("对齐", "Align")), multSel);
     const oneOut = el("div", "readout");
     const oneOutTxt = el("b", "", "—");
     const oneOutSub = el("small", "", "");
@@ -989,12 +990,12 @@ class H3RefHubPanel {
     const twoCard = el("section", "hub-card card-two");
     const twoHead = el("div", "card-h");
     const twoHd = el("span", "hd");
-    twoHd.append(el("i", "ico"), document.createTextNode("成片输出像素"));
+    twoHd.append(el("i", "ico"), document.createTextNode(t("成片输出像素", "Output megapixels")));
     twoHead.append(twoHd, el("span", "en", "PASS 2"));
     const twoField = el("div", "hub-field");
     const mp2Input = el("input");
     mp2Input.type = "number"; mp2Input.step = "0.01"; mp2Input.min = "0"; mp2Input.max = "16";
-    twoField.append(el("label", "", "目标"), mp2Input, el("span", "unit", "MP"));
+    twoField.append(el("label", "", t("目标", "Target")), mp2Input, el("span", "unit", "MP"));
     const twoOut = el("div", "readout");
     const twoOutTxt = el("b", "", "—");
     const twoOutSub = el("small", "", "");
@@ -1015,11 +1016,11 @@ class H3RefHubPanel {
     const shortInput = el("input");
     shortInput.type = "number"; shortInput.step = "32"; shortInput.min = "0"; shortInput.max = "8192";
     const shortRead = el("div", "mini-read");
-    const shortReadB = el("b", "", "长边等比");
-    const shortReadS = el("small", "", "会放大也会缩小");
+    const shortReadB = el("b", "", t("长边等比", "Long edge proportional"));
+    const shortReadS = el("small", "", t("会放大也会缩小", "Upscales and downscales"));
     shortRead.append(shortReadB, shortReadS);
-    shortCard.title = "按短边把参考图缩放（支持外部接线图）；设 0 则不缩放";
-    shortCard.append(shortIco, el("label", "", "参考图短边"), shortInput, el("span", "unit", "px"), shortRead);
+    shortCard.title = t("按短边把参考图缩放（支持外部接线图）；设 0 则不缩放", "Scale reference images by short edge (supports wired images); 0 = no scaling");
+    shortCard.append(shortIco, el("label", "", t("参考图短边", "Ref short edge")), shortInput, el("span", "unit", "px"), shortRead);
     this.ui.shortEdge = shortInput;
     this.ui.shortReadB = shortReadB;
     this.ui.shortReadSub = shortReadS;
@@ -1033,9 +1034,9 @@ class H3RefHubPanel {
     const durReadB = el("b", "", "—");
     const durReadS = el("small", "", "");
     durRead.append(durReadB, durReadS);
-    durRead.title = "按 24fps 取整再抬到 17k+5 帧（上限 3600 帧）";
-    durCard.title = "按 24fps 取整再抬到 17k+5 帧（上限 3600 帧）";
-    durCard.append(durIco, el("label", "", "视频时长"), durInput, el("span", "unit", "s"), durRead);
+    durRead.title = t("按 24fps 取整再抬到 17k+5 帧（上限 3600 帧）", "Round at 24fps then raise to 17k+5 frames (max 3600)");
+    durCard.title = t("按 24fps 取整再抬到 17k+5 帧（上限 3600 帧）", "Round at 24fps then raise to 17k+5 frames (max 3600)");
+    durCard.append(durIco, el("label", "", t("视频时长", "Duration")), durInput, el("span", "unit", "s"), durRead);
     this.ui.seconds = durInput;
     this.ui.durOut = durReadB;
     this.ui.durSub = durReadS;
@@ -1046,12 +1047,12 @@ class H3RefHubPanel {
     const promptCard = el("section", "hub-card hub-prompt-card");
     const promptHead = el("div", "card-h");
     const promptHd = el("span", "hd");
-    promptHd.append(el("i", "ico"), document.createTextNode("提示词"));
-    const promptCount = el("span", "hub-count", "0 字");
+    promptHd.append(el("i", "ico"), document.createTextNode(t("提示词", "Prompt")));
+    const promptCount = el("span", "hub-count", t("0 字", "0 chars"));
     promptHead.append(promptHd, promptCount);
     const textarea = el("textarea", "hub-textarea");
     textarea.spellcheck = false;
-    textarea.placeholder = "输入提示词…  参考位用 <Picture 1> / <Video 1> / <Audio 1>，按启用顺序编号";
+    textarea.placeholder = t("输入提示词…  参考位用 <Picture 1> / <Video 1> / <Audio 1>，按启用顺序编号", "Enter prompt… use <Picture 1> / <Video 1> / <Audio 1>, numbered by enabled order");
     promptCard.append(promptHead, textarea);
     this.ui.prompt = textarea;
     this.ui.promptCount = promptCount;
@@ -1060,7 +1061,7 @@ class H3RefHubPanel {
     const imgSec = el("section", "hub-sec");
     const imgHead = el("div", "sec-head");
     const imgLeft = el("div", "sec-left");
-    imgLeft.append(el("span", "sec-dot"), el("span", "sec-title", "参考图"), (this.ui.imgCount = el("span", "sec-count", "0 / 9 启用")));
+    imgLeft.append(el("span", "sec-dot"), el("span", "sec-title", t("参考图", "Reference images")), (this.ui.imgCount = el("span", "sec-count", t("0 / 9 启用", "0 / 9 enabled"))));
     imgHead.append(imgLeft);
     const imgGrid = el("div", "img-grid");
     this.ui.imgTiles = [];
@@ -1077,7 +1078,7 @@ class H3RefHubPanel {
     const audCol = el("div", "media-col");
     const audHead = el("div", "sec-head");
     const audLeft = el("div", "sec-left");
-    audLeft.append(el("span", "sec-dot d-aud"), el("span", "sec-title", "参考音频"), (this.ui.audCount = el("span", "sec-count", "0 / 3 启用")));
+    audLeft.append(el("span", "sec-dot d-aud"), el("span", "sec-title", t("参考音频", "Reference audio")), (this.ui.audCount = el("span", "sec-count", t("0 / 3 启用", "0 / 3 enabled"))));
     audHead.append(audLeft);
     const audList = el("div", "aud-list");
     this.ui.audTiles = [];
@@ -1091,8 +1092,8 @@ class H3RefHubPanel {
     const vidCol = el("div", "media-col");
     const vidHead = el("div", "sec-head");
     const vidLeft = el("div", "sec-left");
-    vidLeft.append(el("span", "sec-dot d-vid"), el("span", "sec-title", "参考视频"));
-    vidHead.append(vidLeft, (this.ui.vidCount = el("span", "sec-count", "未选")));
+    vidLeft.append(el("span", "sec-dot d-vid"), el("span", "sec-title", t("参考视频", "Reference video")));
+    vidHead.append(vidLeft, (this.ui.vidCount = el("span", "sec-count", t("未选", "None"))));
     const vidTile = this.buildVideoTile();
     vidCol.append(vidHead, vidTile.root);
     this.ui.vidTile = vidTile;
@@ -1103,8 +1104,8 @@ class H3RefHubPanel {
     const contSec = el("section", "hub-cont-sec");
     const contHead = el("div", "cont-head");
     const contLeft = el("div", "sec-left");
-    const contCount = el("span", "sec-count", "未选");
-    contLeft.append(el("span", "sec-dot d-cont"), el("span", "sec-title", "续接视频"), contCount);
+    const contCount = el("span", "sec-count", t("未选", "None"));
+    contLeft.append(el("span", "sec-dot d-cont"), el("span", "sec-title", t("续接视频", "Continuation video")), contCount);
     const contTools = el("div", "cont-tools");
     const contFrames = el("div", "cont-frames");
     this.ui.contFrameBtns = [];
@@ -1112,7 +1113,7 @@ class H3RefHubPanel {
       const b = el("button", "frame-pill", String(n));
       b.type = "button";
       b.dataset.n = String(n);
-      b.title = `续接帧数 ${n} 帧（取续接视频末尾 ${n} 帧，17k+5 引导帧）`;
+      b.title = t(`续接帧数 ${n} 帧（取续接视频末尾 ${n} 帧，17k+5 引导帧）`, `Continuation ${n} frames (last ${n} frames of the continuation video, 17k+5 guide frames)`);
       b.addEventListener("click", (e) => {
         e.stopPropagation();
         this.setContinueFrames(n);
@@ -1125,13 +1126,13 @@ class H3RefHubPanel {
     contSwBtn.setAttribute("role", "switch");
     contSwBtn.setAttribute("aria-checked", "false");
     const contSwSw = el("span", "sw static");
-    const contSwTxt = el("span", "cont-sw-txt", "续接");
+    const contSwTxt = el("span", "cont-sw-txt", t("续接", "Continuation"));
     contSwBtn.append(contSwSw, contSwTxt);
     contSwBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       this.toggleContinue();
     });
-    contTools.append(el("span", "cont-flabel", "续接帧数"), contFrames, contSwBtn);
+    contTools.append(el("span", "cont-flabel", t("续接帧数", "Continuation frames")), contFrames, contSwBtn);
     contHead.append(contLeft, contTools);
     const contTile = this.buildContinueTile();
     contSec.append(contHead, contTile.root);
@@ -1145,7 +1146,7 @@ class H3RefHubPanel {
     // --- 底部状态行 ---
     const flash = el("div", "hub-flash");
     const fdot = el("span", "fdot");
-    const ftxt = el("span", "ftxt", "就绪 · 点槽位选素材；音频可试听、视频可试看");
+    const ftxt = el("span", "ftxt", t("就绪 · 点槽位选素材；音频可试听、视频可试看", "Ready · click a slot to pick media; audio can preview, video can play"));
     flash.append(fdot, ftxt);
     this.ui.flash = flash;
     this.ui.flashTxt = ftxt;
@@ -1168,25 +1169,25 @@ class H3RefHubPanel {
     video.muted = false; video.loop = false; video.playsInline = true; video.preload = "metadata";
     video.setAttribute("playsinline", "");
     const empty = el("div", "cont-empty");
-    empty.innerHTML = `${ICON.video}<span>点击选续接视频</span>`;
-    const tag = el("span", "cont-tag", "续接");
+    empty.innerHTML = t(`${ICON.video}<span>点击选续接视频</span>`, `${ICON.video}<span>Click to pick continuation video</span>`);
+    const tag = el("span", "cont-tag", t("续接", "Continuation"));
     const play = el("button", "cont-play");
     play.type = "button";
     play.tabIndex = -1;
     play.innerHTML = ICON.play;
-    play.title = "试看 / 暂停";
+    play.title = t("试看 / 暂停", "Play / pause");
     thumb.append(video, empty, tag, play);
 
     const info = el("div", "cont-info");
-    const name = el("div", "cont-name", "点击选择续接视频");
-    const meta = el("div", "cont-meta", "取视频末尾 5 / 22 / 39 帧 → 续接帧（IMAGE）");
+    const name = el("div", "cont-name", t("点击选择续接视频", "Click to select continuation video"));
+    const meta = el("div", "cont-meta", t("取视频末尾 5 / 22 / 39 帧 → 续接帧（IMAGE）", "Take last 5 / 22 / 39 frames → continuation frames (IMAGE)"));
     const ref = el("div", "cont-ref");
     info.append(name, meta, ref);
-    const replaceBtn = el("button", "cont-replace", "更换");
+    const replaceBtn = el("button", "cont-replace", t("更换", "Replace"));
     replaceBtn.type = "button";
     const x = el("button", "x", "×");
     x.type = "button";
-    x.title = "移除续接视频";
+    x.title = t("移除续接视频", "Remove continuation video");
     root.append(thumb, info, replaceBtn, x);
     const tile = { root, thumb, video, empty, play, name, meta, ref, replaceBtn, x };
 
@@ -1243,26 +1244,26 @@ class H3RefHubPanel {
     img.draggable = false;
     const empty = el("div", "thumb-empty");
     const plus = el("span", "plus", "+");
-    const emptyTxt = el("span", "", "点击选图");
+    const emptyTxt = el("span", "", t("点击选图", "Click to pick"));
     empty.append(plus, emptyTxt);
-    const tag = el("span", "tag", `参考图 ${i + 1}`);
+    const tag = el("span", "tag", t(`参考图 ${i + 1}`, `Ref image ${i + 1}`));
     const sw = el("button", "sw");
     sw.type = "button";
     sw.disabled = true;
     const brokenVeil = el("div", "veil broken");
-    brokenVeil.innerHTML = `${ICON.picture}<span>文件读取失败</span>`;
+    brokenVeil.innerHTML = t(`${ICON.picture}<span>文件读取失败</span>`, `${ICON.picture}<span>File read failed</span>`);
     const offVeil = el("div", "veil off");
-    offVeil.innerHTML = `<span>已停用</span><small>输出 None</small>`;
+    offVeil.innerHTML = t(`<span>已停用</span><small>输出 None</small>`, `<span>Disabled</span><small>outputs None</small>`);
     thumb.append(img, empty, brokenVeil, offVeil, tag, sw);
 
     const meta = el("div", "img-meta");
     const metaTxt = el("div", "meta-txt");
-    const name = el("div", "name", "未选择");
-    const dims = el("div", "dims", "点击选图");
+    const name = el("div", "name", t("未选择", "Not selected"));
+    const dims = el("div", "dims", t("点击选图", "Click to pick"));
     metaTxt.append(name, dims);
     const x = el("button", "x", "×");
     x.type = "button";
-    x.title = "移除这张参考图";
+    x.title = t("移除这张参考图", "Remove this reference image");
     meta.append(metaTxt, x);
 
     root.append(thumb, meta);
@@ -1284,7 +1285,7 @@ class H3RefHubPanel {
     img.addEventListener("error", () => {
       tile.root.classList.add("img-broken");
     });
-    sw.title = "先选图再启用";
+    sw.title = t("先选图再启用", "Pick an image first");
     return tile;
   }
 
@@ -1294,7 +1295,7 @@ class H3RefHubPanel {
     ico.type = "button";
     ico.innerHTML = ICON.music;
     const main = el("div", "aud-main");
-    const name = el("div", "aud-name", "点击选择音频");
+    const name = el("div", "aud-name", t("点击选择音频", "Click to select audio"));
     const line = el("div", "aud-line");
     const meta = el("span", "aud-meta", "wav / mp3 / flac / m4a");
     const wave = el("span", "aud-wave");
@@ -1308,7 +1309,7 @@ class H3RefHubPanel {
     sw.disabled = true;
     const x = el("button", "x", "×");
     x.type = "button";
-    x.title = "移除这条参考音频";
+    x.title = t("移除这条参考音频", "Remove this reference audio");
     root.append(ico, main, sw, x);
     const tile = { root, ico, name, meta, wave, waveSvg, prog, sw, x };
 
@@ -1329,8 +1330,8 @@ class H3RefHubPanel {
       e.stopPropagation();
       this.pickAudio(i);
     });
-    root.title = "点击选择 / 更换音频；左侧按钮可试听";
-    sw.title = "先选音频再启用";
+    root.title = t("点击选择 / 更换音频；左侧按钮可试听", "Click to select / replace audio; the left button previews");
+    sw.title = t("先选音频再启用", "Pick audio first");
     return tile;
   }
 
@@ -1343,38 +1344,38 @@ class H3RefHubPanel {
     const empty = el("div", "vid-empty");
     const emptyIco = el("span", "plus");
     emptyIco.innerHTML = ICON.video;
-    const emptyTxt = el("span", "", "点击选择参考视频");
+    const emptyTxt = el("span", "", t("点击选择参考视频", "Click to select reference video"));
     empty.append(emptyIco, emptyTxt);
-    const tag = el("span", "tag", "参考视频");
+    const tag = el("span", "tag", t("参考视频", "Reference video"));
     const sw = el("button", "sw");
     sw.type = "button";
     sw.disabled = true;
     const brokenVeil = el("div", "veil broken");
-    brokenVeil.innerHTML = `${ICON.video}<span>文件读取失败</span>`;
+    brokenVeil.innerHTML = t(`${ICON.video}<span>文件读取失败</span>`, `${ICON.video}<span>File read failed</span>`);
     const offVeil = el("div", "veil off");
-    offVeil.innerHTML = `<span>已停用</span><small>输出 None</small>`;
+    offVeil.innerHTML = t(`<span>已停用</span><small>输出 None</small>`, `<span>Disabled</span><small>outputs None</small>`);
     const play = el("button", "vid-play");
     play.type = "button";
     play.tabIndex = -1;
     play.innerHTML = ICON.play;
-    play.title = "试看 / 暂停";
+    play.title = t("试看 / 暂停", "Play / pause");
     const prog = el("div", "vid-prog");
     const progFill = el("i");
     prog.append(progFill);
     const time = el("span", "vid-time", "");
-    const replaceBtn = el("button", "vid-replace", "更换视频");
+    const replaceBtn = el("button", "vid-replace", t("更换视频", "Replace video"));
     replaceBtn.type = "button";
     thumb.append(video, empty, brokenVeil, offVeil, tag, sw, replaceBtn, play, prog, time);
 
     const meta = el("div", "vid-meta");
     const metaTxt = el("div", "vid-txt");
-    const name = el("div", "name", "未选择");
-    const dims = el("div", "dims", "点击选视频 · 按 24fps 解码");
+    const name = el("div", "name", t("未选择", "Not selected"));
+    const dims = el("div", "dims", t("点击选视频 · 按 24fps 解码", "Click to pick video · decoded at 24fps"));
     const ref = el("div", "vid-ref");
     metaTxt.append(name, dims, ref);
     const x = el("button", "x", "×");
     x.type = "button";
-    x.title = "移除参考视频";
+    x.title = t("移除参考视频", "Remove reference video");
     meta.append(metaTxt, x);
     root.append(thumb, meta);
     const tile = { root, thumb, video, empty, tag, sw, name, dims, ref, x, replaceBtn, brokenVeil, play, prog, progFill, time };
@@ -1426,7 +1427,7 @@ class H3RefHubPanel {
       tile.root.classList.add("img-broken");
       this.updateVideoControls();
     });
-    sw.title = "先选视频再启用";
+    sw.title = t("先选视频再启用", "Pick a video first");
     return tile;
   }
 
@@ -1444,7 +1445,7 @@ class H3RefHubPanel {
     this.bindNumber(this.ui.mp1, "一采像素", { min: 0.05, max: 16, decimals: 2, fallback: DEFAULT_ONE_MP });
     this.bindNumber(this.ui.mp2, "二采像素", { min: 0, max: 16, decimals: 2, fallback: DEFAULT_TWO_MP });
     this.bindNumber(this.ui.shortEdge, "参考短边", { min: 0, max: 8192, decimals: 0, fallback: DEFAULT_SHORT_EDGE });
-    this.bindNumber(this.ui.seconds, "视频时长", { min: 0.2, max: 150, decimals: 2, fallback: DEFAULT_SECONDS });
+    this.bindNumber(this.ui.seconds, t("视频时长", "Duration"), { min: 0.2, max: 150, decimals: 2, fallback: DEFAULT_SECONDS });
 
     this.ui.mult.addEventListener("change", () => {
       const v = Math.round(num(this.ui.mult.value, DEFAULT_MULTIPLE));
@@ -1461,7 +1462,7 @@ class H3RefHubPanel {
     this.ui.prompt.addEventListener("input", () => {
       const value = this.ui.prompt.value;
       this.writeWidget("提示词", value);
-      this.ui.promptCount.textContent = `${value.length} 字`;
+      this.ui.promptCount.textContent = t(`${value.length} 字`, `${value.length} chars`);
     });
   }
 
@@ -1517,7 +1518,7 @@ class H3RefHubPanel {
 
     const prompt = String(this.getParam("提示词", "") || "");
     if (this.ui.prompt.value !== prompt) this.ui.prompt.value = prompt;
-    this.ui.promptCount.textContent = `${prompt.length} 字`;
+    this.ui.promptCount.textContent = t(`${prompt.length} 字`, `${prompt.length} chars`);
   }
 
   /* ---------------- 计算与刷新 ---------------- */
@@ -1538,35 +1539,35 @@ class H3RefHubPanel {
     // 比例胶囊高亮
     this.ui.ratioBtns.forEach((b) => b.classList.toggle("active", b.dataset.key === ratio));
     const sub = (RATIO_BUTTONS.find((r) => r.key === ratio) || {}).sub || "";
-    this.ui.ratioNote.innerHTML = `当前 <b>${ratio}</b> · ${sub} · ${w1}×${h1}`;
+    this.ui.ratioNote.innerHTML = t(`当前 <b>${ratio}</b> · ${sub} · ${w1}×${h1}`, `Current <b>${ratio}</b> · ${sub} · ${w1}×${h1}`);
 
     // 一采 / 二采 / 时长
     const px1 = w1 * h1;
     const px2 = w2 * h2;
     this.ui.oneOut.textContent = `${w1} × ${h1}`;
-    this.ui.oneOut.title = `一采 ${w1}×${h1}（${(px1 / 1048576).toFixed(2)} MP，对齐 ${step}）`;
+    this.ui.oneOut.title = t(`一采 ${w1}×${h1}（${(px1 / 1048576).toFixed(2)} MP，对齐 ${step}）`, `First pass ${w1}×${h1} (${(px1 / 1048576).toFixed(2)} MP, align ${step})`);
     this.ui.oneSub.textContent = `${(px1 / 1048576).toFixed(2)} MP`;
     if (mp2 > 0) {
       this.ui.twoOut.textContent = `${w2} × ${h2}`;
-      this.ui.twoOut.title = `二采 ${w2}×${h2}（${(px2 / 1000000).toFixed(2)} MP，相对一采 ${Math.sqrt(px2 / Math.max(1, px1)).toFixed(2)}×）`;
+      this.ui.twoOut.title = t(`二采 ${w2}×${h2}（${(px2 / 1000000).toFixed(2)} MP，相对一采 ${Math.sqrt(px2 / Math.max(1, px1)).toFixed(2)}×）`, `Second pass ${w2}×${h2} (${(px2 / 1000000).toFixed(2)} MP, ${Math.sqrt(px2 / Math.max(1, px1)).toFixed(2)}× of first pass)`);
       this.ui.twoSub.textContent = `${(px2 / 1000000).toFixed(2)} MP`;
       this.ui.twoSub.title = this.ui.twoOut.title;
     } else {
       this.ui.twoOut.textContent = `${w1} × ${h1}`;
-      this.ui.twoOut.title = "二采像素 ≤ 0：不放大，直接沿用一采尺寸";
-      this.ui.twoSub.textContent = "沿用一采";
+      this.ui.twoOut.title = t("二采像素 ≤ 0：不放大，直接沿用一采尺寸", "Second-pass MP ≤ 0: no upscale, reuse first-pass size");
+      this.ui.twoSub.textContent = t("沿用一采", "Same as first pass");
       this.ui.twoSub.title = this.ui.twoOut.title;
     }
-    this.ui.durOut.textContent = `${length} 帧`;
-    this.ui.durOut.title = `${length} 帧，按 24fps 计约 ${(length / FPS).toFixed(2)} 秒（对齐 17k+5，上限 3600）`;
+    this.ui.durOut.textContent = t(`${length} 帧`, `${length} frames`);
+    this.ui.durOut.title = t(`${length} 帧，按 24fps 计约 ${(length / FPS).toFixed(2)} 秒（对齐 17k+5，上限 3600）`, `${length} frames, ~${(length / FPS).toFixed(2)}s at 24fps (17k+5 aligned, max 3600)`);
     this.ui.durSub.textContent = `${(length / FPS).toFixed(2)}s @24fps`;
-    this.ui.shortReadB.textContent = shortEdge > 0 ? "长边等比" : "不限制";
-    this.ui.shortReadSub.textContent = shortEdge > 0 ? "会放大也会缩小" : "用原图尺寸";
+    this.ui.shortReadB.textContent = shortEdge > 0 ? t("长边等比", "Long edge proportional") : t("不限制", "No limit");
+    this.ui.shortReadSub.textContent = shortEdge > 0 ? t("会放大也会缩小", "Upscales and downscales") : t("用原图尺寸", "Use original size");
 
     // 顶部 chips
-    this.ui.chipOne.innerHTML = `<i class="dot"></i>一采 <b>${w1}×${h1}</b>`;
-    this.ui.chipTwo.innerHTML = `<i class="dot"></i>二采 <b>${w2}×${h2}</b>`;
-    this.ui.chipFrames.innerHTML = `<i class="dot"></i><b>${length}</b> 帧`;
+    this.ui.chipOne.innerHTML = t(`<i class="dot"></i>一采 <b>${w1}×${h1}</b>`, `<i class="dot"></i>1st <b>${w1}×${h1}</b>`);
+    this.ui.chipTwo.innerHTML = t(`<i class="dot"></i>二采 <b>${w2}×${h2}</b>`, `<i class="dot"></i>2nd <b>${w2}×${h2}</b>`);
+    this.ui.chipFrames.innerHTML = t(`<i class="dot"></i><b>${length}</b> 帧`, `<i class="dot"></i><b>${length}</b> frames`);
 
     // 槽位尺寸依赖短边，素材计数依赖开关
     this.renderImages();
@@ -1581,29 +1582,29 @@ class H3RefHubPanel {
     const contOn = this.cfg.continuation.on;
     const contActive = contHas && contOn ? 1 : 0;
 
-    this.ui.imgCount.textContent = `${imgActive} / ${MAX_IMAGES} 启用`;
+    this.ui.imgCount.textContent = t(`${imgActive} / ${MAX_IMAGES} 启用`, `${imgActive} / ${MAX_IMAGES} enabled`);
     this.ui.imgCount.classList.toggle("on", imgActive > 0);
-    this.ui.audCount.textContent = `${audActive} / ${MAX_AUDIOS} 启用`;
+    this.ui.audCount.textContent = t(`${audActive} / ${MAX_AUDIOS} 启用`, `${audActive} / ${MAX_AUDIOS} enabled`);
     this.ui.audCount.classList.toggle("on", audActive > 0);
     if (!this.cfg.video.on) {
-      this.ui.vidCount.textContent = "已停用";
+      this.ui.vidCount.textContent = t("已停用", "Disabled");
       this.ui.vidCount.className = "sec-count";
     } else if (vidActive) {
-      this.ui.vidCount.textContent = "已启用";
+      this.ui.vidCount.textContent = t("已启用", "Enabled");
       this.ui.vidCount.className = "sec-count on";
     } else {
-      this.ui.vidCount.textContent = "未选";
+      this.ui.vidCount.textContent = t("未选", "None");
       this.ui.vidCount.className = "sec-count";
     }
-    this.ui.chipActive.innerHTML = `<i class="dot"></i>素材 <b>${imgActive + audActive + vidActive + contActive}</b> / ${MAX_IMAGES + MAX_AUDIOS + 2}`;
+    this.ui.chipActive.innerHTML = t(`<i class="dot"></i>素材 <b>${imgActive + audActive + vidActive + contActive}</b> / ${MAX_IMAGES + MAX_AUDIOS + 2}`, `<i class="dot"></i>media <b>${imgActive + audActive + vidActive + contActive}</b> / ${MAX_IMAGES + MAX_AUDIOS + 2}`);
     if (!contHas) {
-      this.ui.contCount.textContent = "未选";
+      this.ui.contCount.textContent = t("未选", "None");
       this.ui.contCount.className = "sec-count";
     } else if (!contOn) {
-      this.ui.contCount.textContent = "已停用";
+      this.ui.contCount.textContent = t("已停用", "Disabled");
       this.ui.contCount.className = "sec-count warn";
     } else {
-      this.ui.contCount.textContent = "已启用";
+      this.ui.contCount.textContent = t("已启用", "Enabled");
       this.ui.contCount.className = "sec-count on";
     }
   }
@@ -1626,7 +1627,7 @@ class H3RefHubPanel {
       const prev = this.playingAudio;
       this.playingAudio = -1;
       if (prev >= 0) this.updateAudioTile(prev);
-      this.flash("音频试听失败：当前文件无法播放", "err");
+      this.flash(t("音频试听失败：当前文件无法播放", "Audio preview failed: this file cannot play"), "err");
     });
     this.audioEl = a;
   }
@@ -1639,7 +1640,7 @@ class H3RefHubPanel {
     const playing = has && this.playingAudio === i;
     tile.root.classList.toggle("playing", playing);
     tile.ico.innerHTML = has ? (playing ? ICON.pause : ICON.play) : ICON.music;
-    tile.ico.title = has ? (playing ? "暂停试听" : "试听音频") : "选择音频";
+    tile.ico.title = has ? (playing ? t("暂停试听", "Pause preview") : t("试听音频", "Preview audio")) : t("选择音频", "Select audio");
     let pct = 0;
     const a = this.audioEl;
     if (playing && a && Number.isFinite(a.duration) && a.duration > 0) {
@@ -1699,12 +1700,12 @@ class H3RefHubPanel {
           this.playingAudio = -1;
           this.updateAudioTile(i);
         }
-        this.flash(`音频试听失败：${err?.message || err}`, "err");
+        this.flash(t(`音频试听失败：${err?.message || err}`, `Audio preview failed: ${err?.message || err}`), "err");
       });
     } catch (err) {
       this.playingAudio = -1;
       this.updateAudioTile(i);
-      this.flash(`音频试听失败：${err?.message || err}`, "err");
+      this.flash(t(`音频试听失败：${err?.message || err}`, `Audio preview failed: ${err?.message || err}`), "err");
     }
   }
 
@@ -1740,16 +1741,16 @@ class H3RefHubPanel {
         const p = v.play();
         p?.catch?.((err) => {
           if (err && err.name === "AbortError") return;
-          this.flash(`视频试看失败：${err?.message || err}`, "err");
+          this.flash(t(`视频试看失败：${err?.message || err}`, `Video playback failed: ${err?.message || err}`), "err");
           this.updateVideoControls();
         });
-        this.flash("参考视频：试看中（再点画面暂停）");
+        this.flash(t("参考视频：试看中（再点画面暂停）", "Reference video: playing (click again to pause)"));
       } catch (err) {
-        this.flash(`视频试看失败：${err?.message || err}`, "err");
+        this.flash(t(`视频试看失败：${err?.message || err}`, `Video playback failed: ${err?.message || err}`), "err");
       }
     } else {
       try { v.pause(); } catch (err) { /* 忽略 */ }
-      this.flash("参考视频：已暂停");
+      this.flash(t("参考视频：已暂停", "Reference video: paused"));
     }
     this.updateVideoControls();
   }
@@ -1785,8 +1786,8 @@ class H3RefHubPanel {
       tile.sw.classList.toggle("on", has && on);
       tile.sw.setAttribute("aria-checked", has && on ? "true" : "false");
       tile.sw.title = !has
-        ? "先选图再启用"
-        : (on ? "已启用（点击停用 → 输出 None）" : "已停用（点击启用）");
+        ? t("先选图再启用", "Pick an image first")
+        : (on ? t("已启用（点击停用 → 输出 None）", "Enabled (click to disable → output None)") : t("已停用（点击启用）", "Disabled (click to enable)"));
 
       if (slot.path) {
         const url = apiURL(`/dogking-tools/image_file?thumb=1&path=${encodeURIComponent(slot.path)}`);
@@ -1800,18 +1801,18 @@ class H3RefHubPanel {
         if (info && info.w) {
           const [ow, oh] = outputDims(info.w, info.h, shortEdge);
           tile.dims.textContent = `${info.w}×${info.h} → ${ow}×${oh}`;
-          tile.dims.title = `原图 ${info.w}×${info.h}，按短边 ${shortEdge || "不限"} 缩放后 ${ow}×${oh}`;
+          tile.dims.title = t(`原图 ${info.w}×${info.h}，按短边 ${shortEdge || "不限"} 缩放后 ${ow}×${oh}`, `Original ${info.w}×${info.h}, scaled by short edge ${shortEdge || "none"} to ${ow}×${oh}`);
         } else if (info && info.error) {
-          tile.dims.textContent = "尺寸读取失败";
+          tile.dims.textContent = t("尺寸读取失败", "Size read failed");
           tile.dims.title = info.error;
         } else {
-          tile.dims.textContent = "读取尺寸…";
+          tile.dims.textContent = t("读取尺寸…", "Reading size…");
           this.fetchImageMeta(slot.path);
         }
       } else {
         tile.root.classList.remove("img-broken");
         if (tile.img.getAttribute("src")) tile.img.removeAttribute("src");
-        tile.name.textContent = "未选择";
+        tile.name.textContent = t("未选择", "Not selected");
         tile.name.title = "";
         tile.dims.textContent = "png · jpg · webp";
         tile.dims.title = "";
@@ -1831,7 +1832,7 @@ class H3RefHubPanel {
       });
       const data = await res.json();
       if (data && data.ok) this.meta.set(key, { w: data.width, h: data.height });
-      else this.meta.set(key, { error: (data && data.error) || "读取失败" });
+      else this.meta.set(key, { error: (data && data.error) || t("读取失败", "Read failed") });
     } catch (err) {
       this.meta.set(key, { error: String(err?.message || err) });
     } finally {
@@ -1857,8 +1858,8 @@ class H3RefHubPanel {
       tile.sw.classList.toggle("on", has && on);
       tile.sw.setAttribute("aria-checked", has && on ? "true" : "false");
       tile.sw.title = !has
-        ? "先选音频再启用"
-        : (on ? "已启用（点击停用 → 输出 None）" : "已停用（点击启用）");
+        ? t("先选音频再启用", "Pick audio first")
+        : (on ? t("已启用（点击停用 → 输出 None）", "Enabled (click to disable → output None)") : t("已停用（点击启用）", "Disabled (click to enable)"));
 
       if (slot.path) {
         tile.name.textContent = baseName(slot.path);
@@ -1868,21 +1869,21 @@ class H3RefHubPanel {
           const y = num(info.sampleRate, 0);
           const rateTxt = y >= 1000 ? `${(y / 1000).toFixed(1)} kHz` : `${Math.round(y)} Hz`;
           tile.meta.textContent = `${fmtDuration(info.duration)} · ${rateTxt}`;
-          tile.meta.title = `${info.duration.toFixed(2)} 秒 · ${y} Hz`;
+          tile.meta.title = t(`${info.duration.toFixed(2)} 秒 · ${y} Hz`, `${info.duration.toFixed(2)}s · ${y} Hz`);
           const svg = waveSVG(info.peaks);
           if (tile.waveSvg.innerHTML !== svg) tile.waveSvg.innerHTML = svg || "";
         } else if (info && info.error) {
-          tile.meta.textContent = "解码失败";
+          tile.meta.textContent = t("解码失败", "Decode failed");
           tile.meta.title = info.error;
           tile.waveSvg.innerHTML = "";
         } else {
-          tile.meta.textContent = "解析中…";
+          tile.meta.textContent = t("解析中…", "Parsing…");
           tile.meta.title = "";
           tile.waveSvg.innerHTML = "";
           this.fetchAudioMeta(slot.path);
         }
       } else {
-        tile.name.textContent = "点击选择音频";
+        tile.name.textContent = t("点击选择音频", "Click to select audio");
         tile.name.title = "";
         tile.meta.textContent = "wav / mp3 / flac / m4a";
         tile.meta.title = "";
@@ -1911,7 +1912,7 @@ class H3RefHubPanel {
           peaks: Array.isArray(data.peaks) ? data.peaks : [],
         });
       } else {
-        this.meta.set(key, { error: (data && data.error) || "读取失败" });
+        this.meta.set(key, { error: (data && data.error) || t("读取失败", "Read failed") });
       }
     } catch (err) {
       this.meta.set(key, { error: String(err?.message || err) });
@@ -1939,8 +1940,8 @@ class H3RefHubPanel {
     tile.sw.classList.toggle("on", has && on);
     tile.sw.setAttribute("aria-checked", has && on ? "true" : "false");
     tile.sw.title = !has
-      ? "先选视频再启用"
-      : (on ? "已启用（点击停用 → 输出 None）" : "已停用（点击启用）");
+      ? t("先选视频再启用", "Pick a video first")
+      : (on ? t("已启用（点击停用 → 输出 None）", "Enabled (click to disable → output None)") : t("已停用（点击启用）", "Disabled (click to enable)"));
 
     if (slot.path) {
       tile.name.textContent = baseName(slot.path);
@@ -1951,12 +1952,12 @@ class H3RefHubPanel {
         const sh = num(info.srcH, info.h);
         const fps = num(info.srcFps, info.fps);
         const dur = num(info.srcDur, info.duration);
-        tile.dims.textContent = `${sw}×${sh} · ${fps ? Number(fps.toFixed(2)) + "fps" : "?"} · ${dur.toFixed(1)}s · ${info.hasAudio ? "含音轨" : "无音轨"}`;
-        tile.dims.title = `源视频 ${sw}×${sh} @ ${fps} fps，${dur.toFixed(2)} 秒`;
+        tile.dims.textContent = t(`${sw}×${sh} · ${fps ? Number(fps.toFixed(2)) + "fps" : "?"} · ${dur.toFixed(1)}s · ${info.hasAudio ? "含音轨" : "无音轨"}`, `${sw}×${sh} · ${fps ? Number(fps.toFixed(2)) + "fps" : "?"} · ${dur.toFixed(1)}s · ${info.hasAudio ? "with audio" : "no audio"}`);
+        tile.dims.title = t(`源视频 ${sw}×${sh} @ ${fps} fps，${dur.toFixed(2)} 秒`, `Source ${sw}×${sh} @ ${fps} fps, ${dur.toFixed(2)}s`);
         const [cw, ch] = refVideoDecodeSize(sw, sh);
         const frames = refVideoFrames(dur);
-        tile.ref.textContent = `→ 解码 ${cw}×${ch} · ${frames} 帧 @24fps`;
-        tile.ref.title = "参考视频按 24fps 取帧并抬到 17k+5，像素取 MiniMax H3 内部 adapt_canvas 后的尺寸";
+        tile.ref.textContent = t(`→ 解码 ${cw}×${ch} · ${frames} 帧 @24fps`, `→ decode ${cw}×${ch} · ${frames} frames @24fps`);
+        tile.ref.title = t("参考视频按 24fps 取帧并抬到 17k+5，像素取 MiniMax H3 内部 adapt_canvas 后的尺寸", "Reference video sampled at 24fps and raised to 17k+5; pixels use MiniMax H3 internal adapt_canvas size");
         // 预览代理（后端 video_info 时已经转好并缓存，这里直接播）
         if (this.videoFailed === slot.path) {
           tile.root.classList.add("img-broken");
@@ -1971,12 +1972,12 @@ class H3RefHubPanel {
           }
         }
       } else if (info && info.error) {
-        tile.dims.textContent = "视频解析失败";
+        tile.dims.textContent = t("视频解析失败", "Video parse failed");
         tile.dims.title = info.error;
         tile.ref.textContent = "";
         this.clearVideoElement();
       } else {
-        tile.dims.textContent = "解析视频中…";
+        tile.dims.textContent = t("解析视频中…", "Parsing video…");
         tile.dims.title = "";
         tile.ref.textContent = "";
         this.clearVideoElement();
@@ -1985,9 +1986,9 @@ class H3RefHubPanel {
     } else {
       tile.root.classList.remove("img-broken");
       this.clearVideoElement();
-      tile.name.textContent = "未选择";
+      tile.name.textContent = t("未选择", "Not selected");
       tile.name.title = "";
-      tile.dims.textContent = "点击选视频 · 按 24fps 解码";
+      tile.dims.textContent = t("点击选视频 · 按 24fps 解码", "Click to pick video · decoded at 24fps");
       tile.dims.title = "";
       tile.ref.textContent = "";
     }
@@ -2029,7 +2030,7 @@ class H3RefHubPanel {
           srcFps: num(data.source_fps, data.fps), srcDur: num(data.source_duration, data.duration),
         });
       } else {
-        this.meta.set(key, { error: (data && data.error) || "读取失败" });
+        this.meta.set(key, { error: (data && data.error) || t("读取失败", "Read failed") });
       }
     } catch (err) {
       this.meta.set(key, { error: String(err?.message || err) });
@@ -2064,10 +2065,10 @@ class H3RefHubPanel {
     swBtn.classList.toggle("on", will);
     swBtn.setAttribute("aria-checked", will ? "true" : "false");
     this.ui.contSwSw.classList.toggle("on", will);
-    this.ui.contSwTxt.textContent = will ? "续接 · 开" : (has ? "续接 · 关" : "续接");
+    this.ui.contSwTxt.textContent = will ? t("续接 · 开", "Continuation · on") : (has ? t("续接 · 关", "Continuation · off") : t("续接", "Continuation"));
     swBtn.title = !has
-      ? "先选续接视频再打开续接开关"
-      : (will ? `续接已开：取末尾 ${frames} 帧输出（点击关闭）` : "续接已关：续接帧输出 None、续接帧数 0（点击打开）");
+      ? t("先选续接视频再打开续接开关", "Pick a continuation video before enabling continuation")
+      : (will ? t(`续接已开：取末尾 ${frames} 帧输出（点击关闭）`, `Continuation on: output last ${frames} frames (click to disable)`) : t("续接已关：续接帧输出 None、续接帧数 0（点击打开）", "Continuation off: frames output None, count 0 (click to enable)"));
 
     if (!has) {
       this.contFailed = "";
@@ -2089,7 +2090,7 @@ class H3RefHubPanel {
       tile.name.textContent = baseName(c.path);
       tile.name.title = c.path;
       if (this.contFailed === c.path) {
-        tile.meta.textContent = "文件无法播放 · 点击可重试 / 更换";
+        tile.meta.textContent = t("文件无法播放 · 点击可重试 / 更换", "File cannot play · click to retry / replace");
         tile.meta.title = c.path;
         tile.ref.textContent = "";
       } else {
@@ -2099,11 +2100,11 @@ class H3RefHubPanel {
           const sh = num(info.srcH, info.h);
           const fps = num(info.srcFps, info.fps);
           const dur = num(info.srcDur, info.duration);
-          tile.meta.textContent = `${sw}×${sh} · ${fps ? Number(fps.toFixed(2)) + "fps" : "?"} · ${dur.toFixed(1)}s · 末尾取 ${frames} 帧`;
-          tile.meta.title = `源视频 ${sw}×${sh} @ ${fps} fps，${dur.toFixed(2)} 秒；取末尾 ${frames} 帧`;
+          tile.meta.textContent = t(`${sw}×${sh} · ${fps ? Number(fps.toFixed(2)) + "fps" : "?"} · ${dur.toFixed(1)}s · 末尾取 ${frames} 帧`, `${sw}×${sh} · ${fps ? Number(fps.toFixed(2)) + "fps" : "?"} · ${dur.toFixed(1)}s · last ${frames} frames`);
+          tile.meta.title = t(`源视频 ${sw}×${sh} @ ${fps} fps，${dur.toFixed(2)} 秒；取末尾 ${frames} 帧`, `Source ${sw}×${sh} @ ${fps} fps, ${dur.toFixed(2)}s; take last ${frames} frames`);
           const [cw, ch] = refVideoDecodeSize(sw, sh);
-          tile.ref.textContent = `→ 解码末 ${frames} 帧 ${cw}×${ch}（${fmtDuration(frames / FPS)} @24fps）→ 续接帧`;
-          tile.ref.title = `续接视频末尾 ${frames} 帧，按 24fps 解码成 ${cw}×${ch} 的 IMAGE 批次，接 MiniMaxH3AddGuide.image`;
+          tile.ref.textContent = t(`→ 解码末 ${frames} 帧 ${cw}×${ch}（${fmtDuration(frames / FPS)} @24fps）→ 续接帧`, `→ decode last ${frames} frames ${cw}×${ch} (${fmtDuration(frames / FPS)} @24fps) → continuation frames`);
+          tile.ref.title = t(`续接视频末尾 ${frames} 帧，按 24fps 解码成 ${cw}×${ch} 的 IMAGE 批次，接 MiniMaxH3AddGuide.image`, `Last ${frames} frames of continuation video, decoded at 24fps to ${cw}×${ch} IMAGE batch into MiniMaxH3AddGuide.image`);
           const src = apiURL(`/dogking-tools/video_file?proxy=1&path=${encodeURIComponent(c.path)}`);
           if (tile.video.getAttribute("src") !== src) {
             tile.video.src = src;
@@ -2111,20 +2112,20 @@ class H3RefHubPanel {
             tile.root.classList.remove("playing");
           }
         } else if (info && info.error) {
-          tile.meta.textContent = "视频解析失败";
+          tile.meta.textContent = t("视频解析失败", "Video parse failed");
           tile.meta.title = info.error;
           tile.ref.textContent = "";
         } else {
-          tile.meta.textContent = "解析视频中…";
+          tile.meta.textContent = t("解析视频中…", "Parsing video…");
           tile.meta.title = "";
           tile.ref.textContent = "";
           this.fetchVideoMeta(c.path);
         }
       }
     } else {
-      tile.name.textContent = "点击选择续接视频";
+      tile.name.textContent = t("点击选择续接视频", "Click to select continuation video");
       tile.name.title = "";
-      tile.meta.textContent = "取视频末尾 5 / 22 / 39 帧 → 续接帧（IMAGE）";
+      tile.meta.textContent = t("取视频末尾 5 / 22 / 39 帧 → 续接帧（IMAGE）", "Take last 5 / 22 / 39 frames → continuation frames (IMAGE)");
       tile.meta.title = "";
       tile.ref.textContent = "";
       tile.ref.title = "";
@@ -2167,16 +2168,16 @@ class H3RefHubPanel {
         const p = v.play();
         p?.catch?.((err) => {
           if (err && err.name === "AbortError") return;
-          this.flash(`续接视频试看失败：${err?.message || err}`, "err");
+          this.flash(t(`续接视频试看失败：${err?.message || err}`, `Continuation video playback failed: ${err?.message || err}`), "err");
           this.updateContinueControls();
         });
-        this.flash("续接视频：试看中（再点画面暂停）");
+        this.flash(t("续接视频：试看中（再点画面暂停）", "Continuation video: playing (click again to pause)"));
       } catch (err) {
-        this.flash(`续接视频试看失败：${err?.message || err}`, "err");
+        this.flash(t(`续接视频试看失败：${err?.message || err}`, `Continuation video playback failed: ${err?.message || err}`), "err");
       }
     } else {
       try { v.pause(); } catch (err) { /* 忽略 */ }
-      this.flash("续接视频：已暂停");
+      this.flash(t("续接视频：已暂停", "Continuation video: paused"));
     }
     this.updateContinueControls();
   }
@@ -2187,7 +2188,7 @@ class H3RefHubPanel {
     this.cfg.continuation.frames = frames;
     this.commitConfig();
     this.renderContinue();
-    this.flash(`续接帧数：${frames} 帧（取续接视频末尾 ${frames} 帧）`);
+    this.flash(t(`续接帧数：${frames} 帧（取续接视频末尾 ${frames} 帧）`, `Continuation frames: ${frames} (last ${frames} of the continuation video)`));
   }
 
   toggleContinue() {
@@ -2204,8 +2205,8 @@ class H3RefHubPanel {
     this.renderContinue();
     this.updateCounts();
     this.flash(c.on
-      ? `续接视频：续接开关已开（末尾 ${normalizeContinueFrames(c.frames)} 帧）`
-      : "续接视频：续接开关已关（续接帧输出 None、续接帧数 0）");
+      ? t(`续接视频：续接开关已开（末尾 ${normalizeContinueFrames(c.frames)} 帧）`, `Continuation video: continuation on (last ${normalizeContinueFrames(c.frames)} frames)`)
+      : t("续接视频：续接开关已关（续接帧输出 None、续接帧数 0）", "Continuation video: continuation off (frames output None, count 0)"));
   }
 
   async pickContinue() {
@@ -2228,9 +2229,9 @@ class H3RefHubPanel {
       this.commitConfig();
       this.renderContinue();
       this.updateCounts();
-      this.flash(`续接视频：${baseName(path)}（已启用 · 续接开关开 · 末尾 ${this.cfg.continuation.frames} 帧）`);
+      this.flash(t(`续接视频：${baseName(path)}（已启用 · 续接开关开 · 末尾 ${this.cfg.continuation.frames} 帧）`, `Continuation video: ${baseName(path)} (enabled · continuation on · last ${this.cfg.continuation.frames} frames)`));
     } catch (err) {
-      this.flash(`选续接视频失败：${err?.message || err}`, "err");
+      this.flash(t(`选续接视频失败：${err?.message || err}`, `Continuation video pick failed: ${err?.message || err}`), "err");
     } finally {
       this.busy.continue = false;
     }
@@ -2246,7 +2247,7 @@ class H3RefHubPanel {
     this.commitConfig();
     this.renderContinue();
     this.updateCounts();
-    this.flash("续接视频：已移除");
+    this.flash(t("续接视频：已移除", "Continuation video: removed"));
   }
 
   /* ---------------- 开关 / 清除 ---------------- */
@@ -2261,7 +2262,7 @@ class H3RefHubPanel {
     this.commitConfig();
     this.renderImages();
     this.updateCounts();
-    this.flash(`${this.idxLabel("image", i)}：${slot.on ? "已启用" : "已停用（输出 None）"}`);
+    this.flash(`${this.idxLabel("image", i)}：${slot.on ? t("已启用", "Enabled") : t("已停用（输出 None）", "Disabled (outputs None)")}`);
   }
 
   toggleAudio(i) {
@@ -2275,7 +2276,7 @@ class H3RefHubPanel {
     this.commitConfig();
     this.renderAudios();
     this.updateCounts();
-    this.flash(`${this.idxLabel("audio", i)}：${slot.on ? "已启用" : "已停用（输出 None）"}`);
+    this.flash(`${this.idxLabel("audio", i)}：${slot.on ? t("已启用", "Enabled") : t("已停用（输出 None）", "Disabled (outputs None)")}`);
   }
 
   toggleVideo() {
@@ -2288,7 +2289,7 @@ class H3RefHubPanel {
     this.commitConfig();
     this.renderVideo();
     this.updateCounts();
-    this.flash(`参考视频：${slot.on ? "已启用" : "已停用（输出 None）"}`);
+    this.flash(`参考视频：${slot.on ? t("已启用", "Enabled") : t("已停用（输出 None）", "Disabled (outputs None)")}`);
   }
 
   clearImage(i) {
@@ -2323,7 +2324,7 @@ class H3RefHubPanel {
     this.commitConfig();
     this.renderVideo();
     this.updateCounts();
-    this.flash("参考视频：已移除");
+    this.flash(t("参考视频：已移除", "Reference video: removed"));
   }
 
   /* ---------------- 选文件 ---------------- */
@@ -2350,10 +2351,10 @@ class H3RefHubPanel {
       this.renderImages();
       this.updateCounts();
       this.flash(paths.length > 1
-        ? `已选 ${paths.length} 张 → 填入 参考图 ${startIdx + 1}~${Math.min(MAX_IMAGES, startIdx + paths.length)}`
-        : `${this.idxLabel("image", startIdx)}：${baseName(paths[0])}（已启用）`);
+        ? t(`已选 ${paths.length} 张 → 填入 参考图 ${startIdx + 1}~${Math.min(MAX_IMAGES, startIdx + paths.length)}`, `${paths.length} selected → fill Ref image ${startIdx + 1}~${Math.min(MAX_IMAGES, startIdx + paths.length)}`)
+        : t(`${this.idxLabel("image", startIdx)}：${baseName(paths[0])}（已启用）`, `${this.idxLabel("image", startIdx)}: ${baseName(paths[0])} (enabled)`));
     } catch (err) {
-      this.flash(`选图失败：${err?.message || err}`, "err");
+      this.flash(t(`选图失败：${err?.message || err}`, `Image pick failed: ${err?.message || err}`), "err");
     } finally {
       this.busy.image = false;
     }
@@ -2373,9 +2374,9 @@ class H3RefHubPanel {
       this.commitConfig();
       this.renderAudios();
       this.updateCounts();
-      this.flash(`${this.idxLabel("audio", i)}：${baseName(path)}（已启用）`);
+      this.flash(t(`${this.idxLabel("audio", i)}：${baseName(path)}（已启用）`, `${this.idxLabel("audio", i)}: ${baseName(path)} (enabled)`));
     } catch (err) {
-      this.flash(`选音频失败：${err?.message || err}`, "err");
+      this.flash(t(`选音频失败：${err?.message || err}`, `Audio pick failed: ${err?.message || err}`), "err");
     } finally {
       this.busy.audio = false;
     }
@@ -2397,9 +2398,9 @@ class H3RefHubPanel {
       this.commitConfig();
       this.renderVideo();
       this.updateCounts();
-      this.flash(`参考视频：${baseName(path)}（已启用 · 正在解析）`);
+      this.flash(t(`参考视频：${baseName(path)}（已启用 · 正在解析）`, `Reference video: ${baseName(path)} (enabled · parsing)`));
     } catch (err) {
-      this.flash(`选视频失败：${err?.message || err}`, "err");
+      this.flash(t(`选视频失败：${err?.message || err}`, `Video pick failed: ${err?.message || err}`), "err");
     } finally {
       this.busy.video = false;
     }
@@ -2416,7 +2417,7 @@ class H3RefHubPanel {
       this.flashTimer = setTimeout(() => {
         this.flashTimer = 0;
         if (this.execStatus) this.showExecStatus(this.execStatus);
-        else this.flash("就绪 · 点槽位选素材；音频可试听、视频可试看", "", true);
+        else this.flash(t("就绪 · 点槽位选素材；音频可试听、视频可试看", "Ready · click a slot to pick media; audio can preview, video can play"), "", true);
       }, 2600);
     }
   }

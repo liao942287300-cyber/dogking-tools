@@ -9,6 +9,8 @@
  * 是常态（提示词里写 `<lora:xxx:1>` 很常见），拼 HTML 会直接把卡片结构打坏。
  */
 
+import { t } from "./i18n.js";
+
 /**
  * 图片网格里的一张卡。
  *
@@ -59,7 +61,7 @@ function buildImageCard(item, selectedSet, opts, index) {
 
   const name = document.createElement("div");
   name.className = "dk-pv-name";
-  name.textContent = (item && item.name) || "（未命名）";
+  name.textContent = (item && item.name) || t("（未命名）", "(unnamed)");
 
   const check = document.createElement("span");
   check.className = "dk-pv-check";
@@ -98,7 +100,7 @@ function buildTextCard(item, selectedSet, opts, index) {
 
   const title = document.createElement("div");
   title.className = "dk-pv-tcard-title";
-  title.textContent = (item && item.name) || "（未命名）";
+  title.textContent = (item && item.name) || t("（未命名）", "(unnamed)");
   if (item && item.name) card.title = String(item.name);
 
   const rule = document.createElement("div");
@@ -106,12 +108,12 @@ function buildTextCard(item, selectedSet, opts, index) {
 
   const body = document.createElement("div");
   body.className = "dk-pv-tcard-body" + (text ? "" : " is-empty");
-  body.textContent = text || "（无触发词）";
+  body.textContent = text || t("（无触发词）", "(no triggers)");
 
   const meta = document.createElement("div");
   meta.className = "dk-pv-tcard-meta";
   const chars = Number(item && item.chars);
-  meta.textContent = Number.isFinite(chars) && chars > 0 ? `${chars} 字` : "";
+  meta.textContent = Number.isFinite(chars) && chars > 0 ? t(`${chars} 字`, `${chars} chars`) : "";
 
   card.append(title, rule, body, meta);
   return card;

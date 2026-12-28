@@ -16,6 +16,8 @@
  * 行高交给 litegraph 自己排，点击、拖拽数值、滚轮改 combo、toggle 切换、文本编辑浮层全部仍走原逻辑。
  */
 
+import { t } from "./i18n.js";
+
 const SANS = '"Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif';
 const MONO = 'ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace';
 const INSET = 10;
@@ -144,7 +146,7 @@ function paintToggle(ctx, w, cy, rightX, accent) {
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
   ctx.fillStyle = on ? accent : "#7f90ab";
-  ctx.fillText(on ? "开" : "关", sx - 8, cy + 0.5);
+  ctx.fillText(on ? t("开", "On") : t("关", "Off"), sx - 8, cy + 0.5);
   rr(ctx, sx, sy, swW, swH, swH / 2);
   ctx.fillStyle = on ? hexA(accent, 0.22) : "rgba(148,170,220,0.10)";
   ctx.fill();
@@ -252,7 +254,7 @@ function paintWidget(ctx, node, w, kind, width, y, height, lowQuality, accent, o
     paintNumber(ctx, w, cy, rightX);
   } else if (kind === "text") {
     const lw = ctx.measureText(String(w.name ?? "")).width;
-    paintText(ctx, w, cy, rightX, labelX, lw, opts.placeholders?.[w.name] || "未选择文件");
+    paintText(ctx, w, cy, rightX, labelX, lw, opts.placeholders?.[w.name] || t("未选择文件", "No file selected"));
   }
   ctx.restore();
 }

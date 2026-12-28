@@ -45,6 +45,7 @@
 import { pvList, pvRandom, pvMeta, pvThumbUrl } from "./api.js";
 import { renderImageGrid, renderTextCards, renderSkeletons, attachCardEvents } from "./panel-views.js";
 import { injectPanelStyles } from "./ui.js";
+import { t } from "./i18n.js";
 
 const SEARCH_DEBOUNCE_MS = 300;
 const PAGE_SIZES = [20, 40, 80];
@@ -128,19 +129,19 @@ export class PvPanel {
     /* ---- 工具条 ---- */
     const toolbar = el("div", "dk-pv-toolbar");
 
-    this.crumbEl = el("div", "dk-pv-crumb", "全部");
+    this.crumbEl = el("div", "dk-pv-crumb", t("全部", "All"));
 
     this.searchEl = document.createElement("input");
     this.searchEl.className = "dk-pv-search";
     this.searchEl.type = "search";
-    this.searchEl.placeholder = "搜索…";
+    this.searchEl.placeholder = t("搜索…", "Search…");
     this.searchEl.addEventListener("input", () => this._onSearchInput());
 
-    this.countEl = el("div", "dk-pv-count", "共 0 条");
+    this.countEl = el("div", "dk-pv-count", t("共 0 条", "0 items"));
 
     this.refreshBtn = el("button", "dk-pv-btn", "↻");
     this.refreshBtn.type = "button";
-    this.refreshBtn.title = "刷新（跳过缓存重新拉取）";
+    this.refreshBtn.title = t("刷新（跳过缓存重新拉取）", "Refresh (bypass cache)");
     this.refreshBtn.addEventListener("click", () => this.refresh());
 
     toolbar.append(this.crumbEl, this.searchEl, this.countEl, this.refreshBtn);
@@ -154,9 +155,9 @@ export class PvPanel {
     // 面板再放一个输入框就有两处状态，必然出现「面板改成 50、节点还是 4，
     // 执行按 4 跑」这类不一致。改成按钮标签显示节点上当前的 N，单一数据源。
     if (this.mode === "random") {
-      this.randomBtn = el("button", "dk-pv-btn", "随机抽");
+      this.randomBtn = el("button", "dk-pv-btn", t("随机抽", "Random"));
       this.randomBtn.type = "button";
-      this.randomBtn.title = "从当前筛选范围随机抽（数量由节点上的「随机数量」决定）";
+      this.randomBtn.title = t("从当前筛选范围随机抽（数量由节点上的「随机数量」决定）", "Pick randomly from the current filter (count set by the node's Random Count)");
       this.randomBtn.addEventListener("click", () => this._doRandom());
       toolbar.append(this.randomBtn);
     }
@@ -167,7 +168,7 @@ export class PvPanel {
 
     const state = el("div", "dk-pv-state");
     this.stateMsgEl = el("div", "dk-pv-state-msg");
-    this.stateBtnEl = el("button", "dk-pv-btn", "重试");
+    this.stateBtnEl = el("button", "dk-pv-btn", t("重试", "Retry"));
     this.stateBtnEl.type = "button";
     this.stateBtnEl.addEventListener("click", () => this.refresh());
     state.append(this.stateMsgEl, this.stateBtnEl);
@@ -186,10 +187,10 @@ export class PvPanel {
     [this.firstBtn, this.prevBtn, this.nextBtn, this.lastBtn].forEach((btn) => {
       btn.type = "button";
     });
-    this.firstBtn.title = "首页";
-    this.prevBtn.title = "上一页";
-    this.nextBtn.title = "下一页";
-    this.lastBtn.title = "末页";
+    this.firstBtn.title = t("首页", "First page");
+    this.prevBtn.title = t("上一页", "Previous page");
+    this.nextBtn.title = t("下一页", "Next page");
+    this.lastBtn.title = t("末页", "Last page");
     this.firstBtn.addEventListener("click", () => this._goPage(1));
     this.prevBtn.addEventListener("click", () => this._goPage(this._page - 1));
     this.nextBtn.addEventListener("click", () => this._goPage(this._page + 1));
@@ -198,11 +199,11 @@ export class PvPanel {
 
     this.sizeSel = document.createElement("select");
     this.sizeSel.className = "dk-pv-pagesize";
-    this.sizeSel.title = "每页条数";
+    this.sizeSel.title = t("每页条数", "Items per page");
     PAGE_SIZES.forEach((size) => {
       const opt = document.createElement("option");
       opt.value = String(size);
-      opt.textContent = `${size} / 页`;
+      opt.textContent = t(`${size} / 页`, `${size} / page`);
       if (size === this.pageSize) opt.selected = true;
       this.sizeSel.appendChild(opt);
     });
@@ -213,17 +214,17 @@ export class PvPanel {
       this._load(1); // 改页大小必须回第 1 页，否则会落在不存在的页上
     });
 
-    this.selCountEl = el("div", "dk-pv-selcount", "已选 0");
+    this.selCountEl = el("div", "dk-pv-selcount", t("已选 0", "0 selected"));
 
     const actions = el("div", "dk-pv-actions");
-    this.clearBtn = el("button", "dk-pv-btn", "清空");
+    this.clearBtn = el("button", "dk-pv-btn", t("清空", "Clear"));
     this.clearBtn.type = "button";
 
     if (this.liveConfirm) {
       // ---- 实时确认：只有「清空」，点选立刻生效 ----
       // 没有「取消」是因为不存在"草稿"这个概念：每次点选都已经写进 widget 了，
       // 想撤销就再点一次取消选中（或点清空）。
-      this.clearBtn.title = "清空选择（立即生效）";
+      this.clearBtn.title = t("清空选择（立即生效）", "Clear selection (applies immediately)");
       this.clearBtn.addEventListener("click", () => {
         this._setSelection([]);
         this._syncCardStates();
@@ -236,14 +237,14 @@ export class PvPanel {
       // ---- 三按钮确认（节点 4）----
       // 清空只是「把选中集置空」，**不写回** —— 用户点「确定」才落盘，
       // 所以「清空 → 确定」是一次合法的「提交空清单」（确定按钮因此不能 disabled）。
-      this.cancelBtn = el("button", "dk-pv-btn", "取消");
-      this.confirmBtn = el("button", "dk-pv-btn is-primary", "确定");
+      this.cancelBtn = el("button", "dk-pv-btn", t("取消", "Cancel"));
+      this.confirmBtn = el("button", "dk-pv-btn is-primary", t("确定", "Confirm"));
       [this.cancelBtn, this.confirmBtn].forEach((b) => {
         b.type = "button";
       });
-      this.clearBtn.title = "清空当前选择（点「确定」后生效）";
-      this.cancelBtn.title = "放弃本次修改，回到上次确定的状态";
-      this.confirmBtn.title = "把当前选择写回节点";
+      this.clearBtn.title = t("清空当前选择（点「确定」后生效）", "Clear current selection (applies after Confirm)");
+      this.cancelBtn.title = t("放弃本次修改，回到上次确定的状态", "Discard changes and revert to the last confirmed state");
+      this.confirmBtn.title = t("把当前选择写回节点", "Write the current selection back to the node");
       this.clearBtn.addEventListener("click", () => {
         this._setSelection([]);
         this._syncCardStates();
@@ -354,7 +355,7 @@ export class PvPanel {
       this._page = 1;
       this._renderList();
       this._updateFooter();
-      this._setState("error", (err && err.message) || "加载失败");
+      this._setState("error", (err && err.message) || t("加载失败", "Load failed"));
     }
   }
 
@@ -386,7 +387,7 @@ export class PvPanel {
 
     if (state === "error") {
       this.stateMsgEl.className = "dk-pv-state-msg is-error";
-      this.stateMsgEl.textContent = message || "加载失败";
+      this.stateMsgEl.textContent = message || t("加载失败", "Load failed");
       this.stateBtnEl.style.display = "";
       this.stateEl.classList.add("is-open");
       return;
@@ -394,7 +395,7 @@ export class PvPanel {
 
     if (state === "empty") {
       this.stateMsgEl.className = "dk-pv-state-msg";
-      this.stateMsgEl.textContent = this._q ? "没有匹配的内容" : "这里还没有内容";
+      this.stateMsgEl.textContent = this._q ? t("没有匹配的内容", "No matching content") : t("这里还没有内容", "Nothing here yet");
       this.stateBtnEl.style.display = "none";
       this.stateEl.classList.add("is-open");
       return;
@@ -461,7 +462,7 @@ export class PvPanel {
   _flashLimit() {
     if (!this.selCountEl) return;
     const prev = this.selCountEl.textContent;
-    this.selCountEl.textContent = `最多选 ${this.maxSelect} 个`;
+    this.selCountEl.textContent = t(`最多选 ${this.maxSelect} 个`, `Select up to ${this.maxSelect}`);
     clearTimeout(this._limitTimer);
     this._limitTimer = setTimeout(() => {
       if (this.selCountEl) this.selCountEl.textContent = prev;
@@ -570,7 +571,7 @@ export class PvPanel {
   /** 按钮标签跟着节点的「随机数量」走 */
   updateRandomButton() {
     if (!this.randomBtn) return;
-    this.randomBtn.textContent = `随机抽 ${this._randomCount()} 张`;
+    this.randomBtn.textContent = t(`随机抽 ${this._randomCount()} 张`, `Random ${this._randomCount()}`);
   }
 
   async _doRandom() {
@@ -621,7 +622,7 @@ export class PvPanel {
       if (this.liveConfirm) this._emitConfirm();
     } catch (err) {
       if (this._destroyed) return;
-      this._setState("error", (err && err.message) || "随机抽取失败");
+      this._setState("error", (err && err.message) || t("随机抽取失败", "Random pick failed"));
     }
   }
 
@@ -631,10 +632,10 @@ export class PvPanel {
     if (this.prevBtn) this.prevBtn.disabled = this._page <= 1;
     if (this.nextBtn) this.nextBtn.disabled = this._page >= this._pages;
     if (this.lastBtn) this.lastBtn.disabled = this._page >= this._pages;
-    if (this.selCountEl) this.selCountEl.textContent = `已选 ${this._selOrder.length}`;
+    if (this.selCountEl) this.selCountEl.textContent = t(`已选 ${this._selOrder.length}`, `${this._selOrder.length} selected`);
     if (this.countEl) {
       const took = this._tookMs ? ` · ${this._tookMs}ms` : "";
-      this.countEl.textContent = `共 ${this._total} 条${took}`;
+      this.countEl.textContent = t(`共 ${this._total} 条${took}`, `${this._total} items${took}`);
     }
   }
 
@@ -644,7 +645,7 @@ export class PvPanel {
     if (this.kind === "image") {
       // 优先用 `categoryPath`（人读的「风格 / 写实摄影」）；
       // `category` 是发给后端的**分类 id**，直接显示出来就是一串乱码。
-      const top = f.categoryPath || f.category || "全部";
+      const top = f.categoryPath || f.category || t("全部", "All");
       const sub = f.subCategory ? ` / ${f.subCategory}` : "";
       this.crumbEl.textContent = `${top}${sub}`;
     } else if (this.kind === "asset") {
@@ -653,12 +654,12 @@ export class PvPanel {
       if (f.crumb) {
         this.crumbEl.textContent = f.crumb;
       } else {
-        const cat = f.category || "全部";
-        const proj = f.project || "全部";
+        const cat = f.category || t("全部", "All");
+        const proj = f.project || t("全部", "All");
         this.crumbEl.textContent = `${cat} · ${proj}`;
       }
     } else {
-      this.crumbEl.textContent = `数据源：${f.textType || "loras"}`;
+      this.crumbEl.textContent = t(`数据源：${f.textType || "loras"}`, `Source: ${f.textType || "loras"}`);
     }
     this.crumbEl.title = this.crumbEl.textContent;
   }

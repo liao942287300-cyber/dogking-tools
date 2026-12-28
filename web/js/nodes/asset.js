@@ -40,6 +40,7 @@
 
 import { app, pvCategories, pvThumbUrl } from "../lib/api.js";
 import { hideWidgetAsData } from "../lib/ui.js";
+import { t } from "../lib/i18n.js";
 import {
   createPanelHost,
   readSelection,
@@ -128,8 +129,8 @@ async function refreshFacets(node, keepCurrent = true) {
 /** 状态条：`已选 1 张：角色正面` */
 function statusText(sel) {
   if (!sel.ids.length) return "";
-  const name = (sel.names && sel.names[0]) || "未命名";
-  return `已选 1 张：${name}`;
+  const name = (sel.names && sel.names[0]) || t("未命名", "unnamed");
+  return t(`已选 1 张：${name}`, `1 selected: ${name}`);
 }
 
 /* ---------------------------------------------------------------- 两态面板 */
@@ -219,7 +220,7 @@ function renderViewer(node, host) {
 
   const sel = readSelection(findWidget(node, "已选"));
   const id = sel.ids[0] || "";
-  const name = sel.names[0] || "未命名";
+  const name = sel.names[0] || t("未命名", "unnamed");
 
   // 缩略图必须用 size=thumb：full 是 10MB 级的原图 PNG，
   // 当成节点内预览会直接把渲染进程拖住（而且完全没必要）。
@@ -261,7 +262,7 @@ function renderViewer(node, host) {
     img.src = pvThumbUrl({ id, kind: "asset", size: "full" });
     box.appendChild(img);
   } else {
-    box.textContent = "还没有选择资产图";
+    box.textContent = t("还没有选择资产图", "No asset image selected yet");
     box.style.cssText += ";opacity:.55;font-size:12px";
   }
 
@@ -293,7 +294,7 @@ function renderViewer(node, host) {
   const changeBtn = document.createElement("button");
   changeBtn.type = "button";
   changeBtn.className = "dk-pv-btn";
-  changeBtn.textContent = "更改图片";
+  changeBtn.textContent = t("更改图片", "Change Image");
   changeBtn.style.cssText += ";height:28px;padding:0 16px;flex:0 0 auto";
   changeBtn.addEventListener("click", () => {
     // 只切状态，**绝不改已选** —— 用户点「更改图片」是「我还没决定」，不是「取消选择」。
@@ -303,7 +304,7 @@ function renderViewer(node, host) {
     setAssetMode(node, host, MODE_PICKING);
     try {
       if (host.panel && host.panel.crumbEl) {
-        host.panel.crumbEl.textContent = "点一张替换当前图片";
+        host.panel.crumbEl.textContent = t("点一张替换当前图片", "Click one to replace the current image");
         host.panel.crumbEl.style.color = "#ffc857";
       }
     } catch (err) { /* 提示失败不影响功能 */ }
@@ -381,8 +382,8 @@ function setupAsset(node) {
     getFilters: () => {
       const cat = String((catW && catW.value) || ALL).trim();
       const proj = String((projW && projW.value) || ALL).trim();
-      const catText = cat === ALL ? "全部" : cat;
-      const projText = proj === ALL ? "全部" : proj;
+      const catText = cat === ALL ? t("全部", "All") : cat;
+      const projText = proj === ALL ? t("全部", "All") : proj;
       return {
         addr: String((addrW && addrW.value) || ""),
         // 资产图的「分类」是**字符串名**（不是 id），直接透传给 pv_list
@@ -403,7 +404,7 @@ function setupAsset(node) {
       rememberMeta(node, one);          // 顺手记下尺寸/体积，预览态要用
       const count = writeSelection(selW, one);
       const sel = readSelection(selW);
-      host.setStatus(count ? statusText(sel) : "未选择资产图");
+      host.setStatus(count ? statusText(sel) : t("未选择资产图", "No asset selected"));
       // 替换模式结束：把「点一张替换当前图片」撤掉，恢复正常面包屑
       if (node.__dkAssetReplaceMode) {
         node.__dkAssetReplaceMode = false;
@@ -418,12 +419,12 @@ function setupAsset(node) {
     // 实时确认下 onChange 和 onConfirm 同一次点击都会触发：
     // onChange 只更新状态条，onConfirm 负责写回 + 切预览态。
     onChange: (selected) => {
-      host.setStatus(selected.length ? "已选 1 张" : "未选择资产图");
+      host.setStatus(selected.length ? t("已选 1 张", "1 selected") : t("未选择资产图", "No asset selected"));
     },
   });
   node.__dkHost = host;
 
-  const collapseBtn = node.addWidget("button", "收起面板", null, () => {
+  const collapseBtn = node.addWidget("button", t("收起面板", "Collapse Panel"), null, () => {
     const collapsed = host.toggleCollapsed();
     syncCollapseButton(collapseBtn, collapsed);
     if (!collapsed) {
@@ -450,7 +451,7 @@ function setupAsset(node) {
   collapseBtn.serialize = false;
   node.__dkCollapseBtn = collapseBtn;
 
-  const refreshBtn = node.addWidget("button", "刷新分类", null, () => {
+  const refreshBtn = node.addWidget("button", t("刷新分类", "Refresh Categories"), null, () => {
     refreshFacets(node, true);
   });
   refreshBtn.serialize = false;

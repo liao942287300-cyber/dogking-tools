@@ -206,14 +206,49 @@ def _discover_base():
             executor.shutdown(wait=False)
 
 
+def _addr_allowed(base):
+    """
+    SSRF 防护：手填「服务地址」只允许本机 PromptVault，禁止任意主机。
+
+    注册审核要求：共享工作流不能把 addr 指向内网/云元数据等地址，让后端代 fetch
+    并把响应体吐回去。只放行：
+      · 回环主机（127.0.0.1 / localhost / ::1）+ PromptVault 端口（8765-8775）
+      · 运营者在服务端用环境变量 DOGKING_PV_ADDR 显式配置的地址（不受工作流控制）
+    """
+    try:
+        parsed = urllib.parse.urlsplit(base)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower()
+    port = parsed.port
+
+    operator = os.environ.get("DOGKING_PV_ADDR", "").strip()
+    if operator:
+        if not operator.lower().startswith(("http://", "https://")):
+            operator = "http://" + operator
+        try:
+            op = urllib.parse.urlsplit(operator)
+            if host == (op.hostname or "").lower() and (port or 80) == (op.port or 80):
+                return True
+        except Exception:
+            pass
+
+    if host in ("127.0.0.1", "localhost", "::1"):
+        if port is None or port in PORT_CANDIDATES:
+            return True
+    return False
+
+
 def resolve_base(addr=""):
     """
     把「服务地址」输入解析成 http://host:port。
 
     留空 → 并发探 8765-8775，探到的结果进程内缓存；
-    填了 → 直接用它（允许不带 http:// 前缀）。
+    填了 → 经 SSRF 校验（只允许本机 PromptVault 端口或运营者配置的地址）后使用。
 
-    @returns {str|None} 可用的基地址；都探不到返回 None
+    @returns {str|None} 可用的基地址；探不到 / 地址被安全策略拒绝返回 None
     """
     global _cached_base, _base_fail_ts
 
@@ -221,7 +256,10 @@ def resolve_base(addr=""):
     if raw:
         if not (raw.lower().startswith("http://") or raw.lower().startswith("https://")):
             raw = "http://" + raw
-        return raw.rstrip("/")
+        base = raw.rstrip("/")
+        if not _addr_allowed(base):
+            return None
+        return base
 
     if _cached_base:
         return _cached_base

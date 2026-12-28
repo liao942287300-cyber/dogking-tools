@@ -21,6 +21,7 @@
 
 import { app, pvCategories, pvThumbUrl } from "../lib/api.js";
 import { hideWidgetAsData } from "../lib/ui.js";
+import { t } from "../lib/i18n.js";
 import {
   createPanelHost,
   readSelection,
@@ -97,12 +98,12 @@ function statusText(sel) {
   const names = (sel.names || []).filter(Boolean);
   // 超过上限时**必须在这里就说清楚**，不能等执行完才由后端拼「仅前 N 张」——
   // 用户点完确定就应该知道「剩下的不会输出」，否则他会以为 10 张全接上了。
-  const over = count > MAX_PORTS ? `（只输出前 ${MAX_PORTS} 张）` : "";
-  if (!names.length) return `已选 ${count} 张${over}`;
+  const over = count > MAX_PORTS ? t(`（只输出前 ${MAX_PORTS} 张）`, ` (only the first ${MAX_PORTS} are output)`) : "";
+  if (!names.length) return t(`已选 ${count} 张${over}`, `${count} selected${over}`);
   if (names.length <= 3) {
-    return `已选 ${count} 张${over}：${names.join(" / ")}`;
+    return t(`已选 ${count} 张${over}：${names.join(" / ")}`, `${count} selected${over}: ${names.join(" / ")}`);
   }
-  return `已选 ${count} 张${over}：${names.slice(0, 3).join(" / ")} 等 ${count} 张`;
+  return t(`已选 ${count} 张${over}：${names.slice(0, 3).join(" / ")} 等 ${count} 张`, `${count} selected${over}: ${names.slice(0, 3).join(" / ")} … ${count} total`);
 }
 
 /**
@@ -140,7 +141,7 @@ function syncAssetOutputs(node) {
     const index = i + 1;
     // 名称后缀是 label 的一部分（不是输出口），对辨认很有帮助，保留
     const name = String((sel.names && sel.names[i]) || "");
-    port.label = name ? `图${index} · ${name.slice(0, 8)}` : `图${index}`;
+    port.label = name ? t(`图${index} · ${name.slice(0, 8)}`, `Image ${index} · ${name.slice(0, 8)}`) : t(`图${index}`, `Image ${index}`);
   }
 
   node.setDirtyCanvas?.(true, true);
@@ -237,14 +238,14 @@ function confirmInPanel(host, message, opts) {
     const cancel = document.createElement("button");
     cancel.type = "button";
     cancel.className = "dk-asset-confirm-cancel";
-    cancel.textContent = options.cancelText || "取消";
+    cancel.textContent = options.cancelText || t("取消", "Cancel");
     cancel.style.cssText =
       "height:26px;padding:0 12px;border-radius:5px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:inherit;font:inherit;cursor:pointer";
 
     const ok = document.createElement("button");
     ok.type = "button";
     ok.className = "dk-asset-confirm-ok";
-    ok.textContent = options.okText || "确定";
+    ok.textContent = options.okText || t("确定", "Confirm");
     ok.style.cssText =
       "height:26px;padding:0 12px;border-radius:5px;border:1px solid #a8433c;background:#c0392b;color:#fff;font:inherit;cursor:pointer";
 
@@ -292,9 +293,9 @@ async function removeAt(node, index) {
   if (shifted > 0 && imagePorts > 1) {
     const okToGo = await confirmInPanel(
       host,
-      `删除第 ${index + 1} 张会让后面 ${shifted} 张整体前移，\n` +
-      `相关输出口的连线可能错位。\n\n继续删除？`,
-      { okText: "删除并前移", cancelText: "取消" }
+      t(`删除第 ${index + 1} 张会让后面 ${shifted} 张整体前移，\n`, `Deleting image ${index + 1} shifts the following ${shifted} image(s) forward,\n`) +
+      t(`相关输出口的连线可能错位。\n\n继续删除？`, `and wires on the related output ports may misalign.\n\nContinue deleting?`),
+      { okText: t("删除并前移", "Delete & Shift"), cancelText: t("取消", "Cancel") }
     );
     if (!okToGo) return;
   }
@@ -317,7 +318,7 @@ async function removeAt(node, index) {
   if (host) {
     // 前移过的要明确告诉用户发生了什么，否则他会以为删错了
     host.setStatus(shifted > 0
-      ? `已删除第 ${index + 1} 张，后续 ${shifted} 张已前移`
+      ? t(`已删除第 ${index + 1} 张，后续 ${shifted} 张已前移`, `Deleted image ${index + 1}; the following ${shifted} image(s) shifted forward`)
       : statusText({ ids, names }));
   }
 }
@@ -331,7 +332,7 @@ function renderStrip(node, host, sel) {
   if (!sel.ids.length) {
     const empty = document.createElement("div");
     empty.style.cssText = "font-size:11px;opacity:.5;padding:0 4px";
-    empty.textContent = "已选 0 张";
+    empty.textContent = t("已选 0 张", "0 selected");
     strip.appendChild(empty);
     return;
   }
@@ -359,7 +360,7 @@ function renderStrip(node, host, sel) {
     const x = document.createElement("button");
     x.type = "button";
     x.textContent = "×";
-    x.title = "移除这张";
+    x.title = t("移除这张", "Remove this");
     x.style.cssText = [
       "position:absolute",
       "top:0",
@@ -434,8 +435,8 @@ function renderSelectedView(node, host) {
   head.style.cssText =
     "flex:0 0 auto;display:flex;align-items:center;gap:8px;font-size:12px;opacity:.8";
   head.textContent = sel.ids.length
-    ? `已选定 ${sel.ids.length} 张${sel.ids.length > MAX_PORTS ? `（只输出前 ${MAX_PORTS} 张）` : ""}`
-    : "未选择资产图";
+    ? t(`已选定 ${sel.ids.length} 张${sel.ids.length > MAX_PORTS ? `（只输出前 ${MAX_PORTS} 张）` : ""}`, `${sel.ids.length} selected${sel.ids.length > MAX_PORTS ? ` (only the first ${MAX_PORTS} are output)` : ""}`)
+    : t("未选择资产图", "No asset selected");
   view.appendChild(head);
 
   const grid = document.createElement("div");
@@ -498,8 +499,8 @@ function renderSelectedView(node, host) {
 
     const changeBtn = document.createElement("button");
     changeBtn.type = "button";
-    changeBtn.textContent = "更换";
-    changeBtn.title = `只替换第 ${index + 1} 张`;
+    changeBtn.textContent = t("更换", "Replace");
+    changeBtn.title = t(`只替换第 ${index + 1} 张`, `Replace only image ${index + 1}`);
     changeBtn.style.cssText =
       "flex:1 1 0;height:28px;padding:0;border:1px solid rgba(255,255,255,.16);border-radius:4px;background:rgba(255,255,255,.06);color:inherit;font-size:12px;cursor:pointer";
     changeBtn.addEventListener("click", () => beginReplace(node, host, index));
@@ -507,7 +508,7 @@ function renderSelectedView(node, host) {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.textContent = "移除";
+    delBtn.textContent = t("移除", "Remove");
     delBtn.style.cssText =
       "flex:1 1 0;height:28px;padding:0;border:1px solid rgba(255,255,255,.16);border-radius:4px;background:rgba(255,255,255,.06);color:inherit;font-size:12px;cursor:pointer";
     delBtn.addEventListener("click", () => removeAt(node, index));
@@ -522,7 +523,7 @@ function renderSelectedView(node, host) {
   const backBtn = document.createElement("button");
   backBtn.type = "button";
   backBtn.className = "dk-pv-btn";
-  backBtn.textContent = "重新选择";
+  backBtn.textContent = t("重新选择", "Reselect");
   backBtn.addEventListener("click", () => {
     // 「重新选择」= **清空重来**（用户明确要求，不是「保留已选继续加」）。
     // 三个状态要一起清，少一个就会出现「面板空了但输出口还在」这种鬼状态：
@@ -539,7 +540,7 @@ function renderSelectedView(node, host) {
     writeSelection(selW, []);
     syncAssetOutputs(node);
     renderStrip(node, host, { ids: [], names: [] });
-    host.setStatus("未选择资产图");
+    host.setStatus(t("未选择资产图", "No asset selected"));
     setAssetsMode(node, host, MODE_GRID);
   });
   foot.appendChild(backBtn);
@@ -608,7 +609,7 @@ function beginReplace(node, host, index) {
   // 工具条提示（crumb 是面板里唯一常驻的文字位）
   try {
     if (host.panel && host.panel.crumbEl) {
-      host.panel.crumbEl.textContent = `正在替换第 ${index + 1} 张，点一张替换`;
+      host.panel.crumbEl.textContent = t(`正在替换第 ${index + 1} 张，点一张替换`, `Replacing image ${index + 1}; click one to replace`);
       host.panel.crumbEl.style.color = "#ffc857";
     }
   } catch (err) { /* 提示失败不影响功能 */ }
@@ -647,7 +648,7 @@ function setupAssets(node) {
         project: proj === ALL ? "" : proj,
         // 工具条顺序跟节点参数一致：项目在前、分类在后（和节点 3 统一）
         categoryPath: cat === ALL ? "" : (proj === ALL ? cat : `${proj} / ${cat}`),
-        crumb: `${proj === ALL ? "全部" : proj} · ${cat === ALL ? "全部" : cat}`,
+        crumb: `${proj === ALL ? t("全部", "All") : proj} · ${cat === ALL ? t("全部", "All") : cat}`,
       };
     },
     // 点「确定」才写回 —— 面板里的选中是草稿，确定后才生效。
@@ -667,7 +668,7 @@ function setupAssets(node) {
     // 面板内部选中变化：只更新状态条。
     // 唯一例外是「替换模式」——用户点的那张要立刻替换到目标位置，然后退出替换模式。
     onChange: (selected) => {
-      host.setStatus(selected.length ? `已选 ${selected.length} 张（点「确定」生效）` : "未选择资产图");
+      host.setStatus(selected.length ? t(`已选 ${selected.length} 张（点「确定」生效）`, `${selected.length} selected (click Confirm to apply)`) : t("未选择资产图", "No asset selected"));
       const idx = node.__dkReplaceIndex;
       if (idx === undefined || idx < 0) return;
 
@@ -698,14 +699,14 @@ function setupAssets(node) {
       const sel = readSelection(selW);
       syncAssetOutputs(node);
       renderStrip(node, host, sel);
-      host.setStatus(`已替换第 ${idx + 1} 张：${added.name || added.id}`);
+      host.setStatus(t(`已替换第 ${idx + 1} 张：${added.name || added.id}`, `Replaced image ${idx + 1}: ${added.name || added.id}`));
       clearReplaceHint(host);   // 替换已完成，提示要撤掉（下次回网格就是正常面包屑）
       setAssetsMode(node, host, MODE_SELECTED);
     },
   });
   node.__dkHost = host;
 
-  const collapseBtn = node.addWidget("button", "收起面板", null, () => {
+  const collapseBtn = node.addWidget("button", t("收起面板", "Collapse Panel"), null, () => {
     const collapsed = host.toggleCollapsed();
     syncCollapseButton(collapseBtn, collapsed);
     if (!collapsed) {
@@ -721,7 +722,7 @@ function setupAssets(node) {
   collapseBtn.serialize = false;
   node.__dkCollapseBtn = collapseBtn;
 
-  const refreshBtn = node.addWidget("button", "刷新分类", null, () => {
+  const refreshBtn = node.addWidget("button", t("刷新分类", "Refresh Categories"), null, () => {
     refreshFacets(node, true);
   });
   refreshBtn.serialize = false;

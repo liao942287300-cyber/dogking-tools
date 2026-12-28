@@ -393,28 +393,19 @@ def resolve_ref_paths(segment, global_images):
 
 def resolve_image_path(path):
     """
-    参考图路径 → 存在的绝对路径。
+    参考图路径 → input 目录内存在的绝对路径。
 
-    和 `resolve_audio_path` 同款：绝对路径直接用，相对路径按 ComfyUI `input/`
-    目录解析（拖进节点上传的图就落在那里）。找不到返回空串。
+    注册审核要求：只认相对 ComfyUI `input/` 的相对路径（拖进节点上传的图就落在那里），
+    禁止任意绝对路径 / UNC / .. 越狱，避免共享工作流读取主机任意文件。
+    找不到或越界返回空串。
     """
-    text = str(path or "").strip().strip('"')
-    if not text:
-        return ""
-    if os.path.isfile(text):
-        return text
-
     try:
-        import folder_paths
-
-        candidate = folder_paths.get_annotated_filepath(text)
-        if candidate and os.path.isfile(candidate):
-            return candidate
-        candidate = os.path.join(folder_paths.get_input_directory(), text)
-        if os.path.isfile(candidate):
-            return candidate
-    except Exception:
-        pass
+        from .nodes import _resolve_confined
+    except ImportError:
+        from nodes import _resolve_confined
+    real, _err = _resolve_confined(path, IMAGE_EXTENSIONS)
+    if real and os.path.isfile(real):
+        return real
     return ""
 
 
@@ -430,6 +421,11 @@ def load_reference_image(path, short_edge):
 
     @returns {(torch.Tensor|None, str)} (张量, 成功是 "宽x高"，失败是原因)
     """
+    # 先按扩展名挡掉非图片（给出明确原因），再走受限路径解析
+    ext0 = os.path.splitext(str(path or ""))[1].lower()
+    if ext0 and ext0 not in IMAGE_EXTENSIONS:
+        return None, "不是图片（%s）" % ext0
+
     resolved = resolve_image_path(path)
     if not resolved:
         return None, "找不到文件"
@@ -521,31 +517,20 @@ def build_reference_outputs(segment, ref_config, limit=MAX_REFS, short_override=
 
 def resolve_audio_path(path):
     """
-    把用户给的路径解析成真实文件路径。
+    把用户给的音频/视频路径解析成 input 目录内的真实文件路径。
 
-    两种来源都要认：
-      · 系统选择框给的**绝对路径**
-      · 前端上传到 ComfyUI `input/` 后的**相对路径**（`voice.wav` 或 `sub/voice.wav`）
+    注册审核要求：只认相对 ComfyUI `input/` 的相对路径（前端上传 / 选择框导入后
+    落在那里），禁止任意绝对路径 / UNC / .. 越狱。视频也认（后续抽音轨用）。
 
-    @returns {str} 存在的绝对路径；找不到返回空串
+    @returns {str} input 内存在的绝对路径；找不到或越界返回空串
     """
-    text = str(path or "").strip().strip('"')
-    if not text:
-        return ""
-    if os.path.isfile(text):
-        return text
-
     try:
-        import folder_paths
-
-        candidate = folder_paths.get_annotated_filepath(text)
-        if candidate and os.path.isfile(candidate):
-            return candidate
-        candidate = os.path.join(folder_paths.get_input_directory(), text)
-        if os.path.isfile(candidate):
-            return candidate
-    except Exception:
-        pass
+        from .nodes import _resolve_confined
+    except ImportError:
+        from nodes import _resolve_confined
+    real, _err = _resolve_confined(path, tuple(AUDIO_EXTENSIONS) + tuple(VIDEO_EXTENSIONS))
+    if real and os.path.isfile(real):
+        return real
     return ""
 
 

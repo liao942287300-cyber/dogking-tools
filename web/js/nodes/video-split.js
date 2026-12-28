@@ -11,6 +11,7 @@
  */
 
 import { skinGlassNode } from "../lib/glass-node.js";
+import { t } from "../lib/i18n.js";
 
 const comfyAPI = window.comfyAPI || {};
 const app = comfyAPI.app?.app;
@@ -806,10 +807,10 @@ class VideoSplitPanel {
 
     // 全局提示词
     const gp = el("div", "dk-vs-global");
-    gp.appendChild(el("span", "dk-vs-global-lbl", "全局提示词"));
+    gp.appendChild(el("span", "dk-vs-global-lbl", t("全局提示词", "Global prompt")));
     this.globalPromptEl = el("textarea", "dk-vs-global-input");
     this.globalPromptEl.rows = 2;
-    this.globalPromptEl.placeholder = "所有段共用；某段自己写了就以那段的为准";
+    this.globalPromptEl.placeholder = t("所有段共用；某段自己写了就以那段的为准", "Shared by all segments; a segment's own prompt overrides it");
     this.globalPromptEl.addEventListener("input", () => {
       this.writeWidget("全局提示词", this.globalPromptEl.value);
       fitTextarea(this.globalPromptEl, GLOBAL_MAX_H);
@@ -822,9 +823,9 @@ class VideoSplitPanel {
 
     // 工具栏
     const bar = el("div", "dk-vs-bar");
-    this.btnPick = el("button", "", "选择视频");
-    this.btnReload = el("button", "", "重新载入");
-    this.nameEl = el("span", "dk-vs-name", "还没选视频");
+    this.btnPick = el("button", "", t("选择视频", "Select video"));
+    this.btnReload = el("button", "", t("重新载入", "Reload"));
+    this.nameEl = el("span", "dk-vs-name", t("还没选视频", "No video selected"));
     this.btnPlay = el("button", "", "▶");
     this.timeEl = el("span", "dk-vs-time", "0:00.0 / 0:00.0");
     bar.append(this.btnPick, this.btnReload, this.nameEl, this.btnPlay, this.timeEl);
@@ -832,13 +833,13 @@ class VideoSplitPanel {
     // 导入行：分段视频（多选/文件夹）、分段提示词文件
     // 参考图不再单独导入：分段提示词 json 每段自带图，槽位点一下可换/删，拖动可换顺序。
     const imp = el("div", "dk-vs-import");
-    this.btnClips = el("button", "", "导入分段视频");
-    this.btnClips.title = "一次多选已经切好的片段；每个片段当成一段，按文件名顺序排列";
-    this.btnClipsDir = el("button", "", "片段文件夹");
-    this.btnClipsDir.title = "选一个文件夹，把里面的视频按文件名顺序全部导入";
-    this.btnPromptFile = el("button", "", "导入分段提示词");
-    this.btnPromptFile.title = "读 dogking-seg-prompts 文件，按片段名自动挂提示词和参考图";
-    this.promptEl = el("span", "dk-vs-file", "未导入提示词文件");
+    this.btnClips = el("button", "", t("导入分段视频", "Import segment videos"));
+    this.btnClips.title = t("一次多选已经切好的片段；每个片段当成一段，按文件名顺序排列", "Multi-select pre-cut clips; each clip becomes a segment, ordered by filename");
+    this.btnClipsDir = el("button", "", t("片段文件夹", "Segments folder"));
+    this.btnClipsDir.title = t("选一个文件夹，把里面的视频按文件名顺序全部导入", "Pick a folder and import all its videos ordered by filename");
+    this.btnPromptFile = el("button", "", t("导入分段提示词", "Import segment prompts"));
+    this.btnPromptFile.title = t("读 dogking-seg-prompts 文件，按片段名自动挂提示词和参考图", "Read a dogking-seg-prompts file; attach prompts and reference images by clip name");
+    this.promptEl = el("span", "dk-vs-file", t("未导入提示词文件", "No prompt file imported"));
     imp.append(
       this.btnClips, this.btnClipsDir,
       this.btnPromptFile,
@@ -851,7 +852,7 @@ class VideoSplitPanel {
     this.videoEl.controls = false;
     this.videoEl.preload = "metadata";
     this.videoEl.playsInline = true;
-    this.videoEl.title = "点击播放或暂停";
+    this.videoEl.title = t("点击播放或暂停", "Click to play or pause");
     wrapVideo.appendChild(this.videoEl);
 
     // 自定义播放条：整条可拖动，拖动时实时预览画面
@@ -862,7 +863,7 @@ class VideoSplitPanel {
     this.scrubEl.max = "1";
     this.scrubEl.step = String(1 / FPS);
     this.scrubEl.value = "0";
-    this.scrubEl.title = "拖动播放条预览任意画面";
+    this.scrubEl.title = t("拖动播放条预览任意画面", "Drag the scrubber to preview any frame");
     scrubWrap.appendChild(this.scrubEl);
 
     // 时间轴
@@ -871,41 +872,41 @@ class VideoSplitPanel {
     wrapCanvas.appendChild(this.canvas);
 
     const range = el("div", "dk-vs-range");
-    this.rangeEl = el("span", "", "选区 0:00.0 – 0:00.0");
-    this.rangeHint = el("span", "", "拖动两端裁头尾 · 双击加切点");
+    this.rangeEl = el("span", "", t("选区 0:00.0 – 0:00.0", "Range 0:00.0 – 0:00.0"));
+    this.rangeHint = el("span", "", t("拖动两端裁头尾 · 双击加切点", "Drag the ends to trim · double-click to add a cut"));
     range.append(this.rangeEl, this.rangeHint);
 
     // 执行状态
     const exec = el("div", "dk-vs-exec");
     const dot = el("span", "dk-vs-dot");
     this.dotEl = dot;
-    this.execEl = el("span", "dk-vs-info", "顺序模式 · 尚未执行");
+    this.execEl = el("span", "dk-vs-info", t("顺序模式 · 尚未执行", "Sequential mode · not run yet"));
     // 「回到第 1 段」「跳到第 N 段」：改的是后端顺序游标，不动已生成片段
     this.jumpInput = el("input", "dk-vs-jump");
     this.jumpInput.type = "number";
     this.jumpInput.min = "1";
     this.jumpInput.step = "1";
-    this.jumpInput.title = "下次执行从第几段开始（1 ~ 段数）";
-    this.btnJump = el("button", "dk-vs-seq", "跳到");
-    this.btnJump.title = "把顺序游标设到这一段：下次执行从这里开始，已生成的片段不动";
-    this.btnResetSeq = el("button", "dk-vs-seq", "↺ 第 1 段");
-    this.btnResetSeq.title = "清掉顺序游标：下次执行从第 1 段重新开始（切点和提示词都不动）";
+    this.jumpInput.title = t("下次执行从第几段开始（1 ~ 段数）", "Which segment the next run starts from (1 ~ count)");
+    this.btnJump = el("button", "dk-vs-seq", t("跳到", "Jump"));
+    this.btnJump.title = t("把顺序游标设到这一段：下次执行从这里开始，已生成的片段不动", "Set the cursor to this segment: next run starts here, generated segments unchanged");
+    this.btnResetSeq = el("button", "dk-vs-seq", t("↺ 第 1 段", "↺ Segment 1"));
+    this.btnResetSeq.title = t("清掉顺序游标：下次执行从第 1 段重新开始（切点和提示词都不动）", "Clear the sequential cursor: next run starts at segment 1 (cuts and prompts unchanged)");
     exec.append(dot, this.execEl, this.jumpInput, this.btnJump, this.btnResetSeq);
 
     this.flashEl = el("div", "dk-vs-flash");
 
     // 工具行
     const tools = el("div", "dk-vs-tools");
-    this.btnCut = el("button", "", "加切点");
-    this.btnEven = el("button", "", "自动等分");
+    this.btnCut = el("button", "", t("加切点", "Add cut"));
+    this.btnEven = el("button", "", t("自动等分", "Auto split"));
     this.secInput = el("input");
     this.secInput.type = "number";
     this.secInput.min = "0.5";
     this.secInput.step = "0.5";
     this.secInput.value = "5";
-    this.btnClear = el("button", "", "清空");
-    this.btnFull = el("button", "", "整段");
-    tools.append(this.btnCut, this.btnEven, this.secInput, el("span", "", "秒/段"), this.btnClear, this.btnFull);
+    this.btnClear = el("button", "", t("清空", "Clear"));
+    this.btnFull = el("button", "", t("整段", "Full"));
+    tools.append(this.btnCut, this.btnEven, this.secInput, el("span", "", t("秒/段", "s/seg")), this.btnClear, this.btnFull);
 
     this.listEl = el("div", "dk-vs-list");
 
@@ -1062,7 +1063,7 @@ class VideoSplitPanel {
     this.writeWidget("分段数据", "");
     this.writeWidget("参考图数据", JSON.stringify({ short, images: [] }));
     this.legacySec = sec;
-    this.flash("已从旧版工作流恢复视频路径和分段参数");
+    this.flash(t("已从旧版工作流恢复视频路径和分段参数", "Restored video path and segment parameters from an old workflow"));
     return true;
   }
 
@@ -1096,7 +1097,7 @@ class VideoSplitPanel {
     // 刚加载的工作流就是「还没跑过」，指纹留空：第一次执行后的续排不做拦截
     this.lastSig = "";
     if (this.isMulti()) {
-      this.nameEl.textContent = `分段视频 · ${this.segments.length} 段 · 总 ${fmt(this.duration)}`;
+      this.nameEl.textContent = t(`分段视频 · ${this.segments.length} 段 · 总 ${fmt(this.duration)}`, `Segment videos · ${this.segments.length} segs · total ${fmt(this.duration)}`);
       this.updateRangeLabel();
       this.updateExecInfo();
       this.loadActiveClip();
@@ -1126,12 +1127,12 @@ class VideoSplitPanel {
       this.writeWidget("当前段", 1);
       this.commit();
       this.promptFile = "";
-      if (this.promptEl) this.promptEl.textContent = "未导入提示词文件";
+      if (this.promptEl) this.promptEl.textContent = t("未导入提示词文件", "No prompt file imported");
       this.lastSig = "";
       this.writeWidget("视频路径", data.path);
       await this.loadVideo(true);
     } catch (err) {
-      this.flash("选择视频失败：" + err);
+      this.flash(t("选择视频失败：", "Failed to select video: ") + err);
     }
   }
 
@@ -1151,7 +1152,7 @@ class VideoSplitPanel {
     if (this.isMulti()) {
       // 分段视频模式：母片不是必须的，预览走当前段的片段
       this.recalcTimeline();
-      this.nameEl.textContent = `分段视频 · ${this.segments.length} 段 · 总 ${fmt(this.duration)}`;
+      this.nameEl.textContent = t(`分段视频 · ${this.segments.length} 段 · 总 ${fmt(this.duration)}`, `Segment videos · ${this.segments.length} segs · total ${fmt(this.duration)}`);
       this.renderList();
       this.updateRangeLabel();
       this.updateExecInfo();
@@ -1160,7 +1161,7 @@ class VideoSplitPanel {
       return;
     }
     if (!path) {
-      this.nameEl.textContent = "还没选视频";
+      this.nameEl.textContent = t("还没选视频", "No video selected");
       this.loadedPath = "";
       this.loadingPath = "";
       this.masterDuration = 0;
@@ -1172,7 +1173,7 @@ class VideoSplitPanel {
     }
 
     this.loadingPath = path;
-    this.nameEl.textContent = "生成 1080P / 24fps 预览…";
+    this.nameEl.textContent = t("生成 1080P / 24fps 预览…", "Generating 1080P / 24fps preview…");
     try {
       const res = await api.fetchApi("/dogking-tools/video_info", {
         method: "POST",
@@ -1183,8 +1184,8 @@ class VideoSplitPanel {
       if (!data?.ok) {
         this.loadedPath = "";
         this.loadingPath = "";
-        this.nameEl.textContent = "读不出来";
-        return this.flash(data?.error || "视频读取失败");
+        this.nameEl.textContent = t("读不出来", "Cannot read");
+        return this.flash(data?.error || t("视频读取失败", "Video read failed"));
       }
       this.loadedPath = path;
       this.loadingPath = "";
@@ -1226,8 +1227,8 @@ class VideoSplitPanel {
       this.draw();
     } catch (err) {
       this.loadingPath = "";
-      this.nameEl.textContent = "请求失败";
-      this.flash("视频参数请求失败：" + err);
+      this.nameEl.textContent = t("请求失败", "Request failed");
+      this.flash(t("视频参数请求失败：", "Video info request failed: ") + err);
     }
   }
 
@@ -1267,7 +1268,7 @@ class VideoSplitPanel {
     });
     this.videoEl.addEventListener("play", () => { this.btnPlay.textContent = "❚❚"; });
     this.videoEl.addEventListener("pause", () => { this.btnPlay.textContent = "▶"; });
-    this.videoEl.addEventListener("error", () => this.flash("浏览器放不了这个视频（编码不支持或路径失效）"));
+    this.videoEl.addEventListener("error", () => this.flash(t("浏览器放不了这个视频（编码不支持或路径失效）", "The browser cannot play this video (unsupported codec or invalid path)")));
   }
 
   beginScrub() {
@@ -1291,11 +1292,11 @@ class VideoSplitPanel {
   }
 
   togglePlay() {
-    if (!this.videoEl.src) return this.flash("先选择视频");
+    if (!this.videoEl.src) return this.flash(t("先选择视频", "Select a video first"));
     if (this.videoEl.paused) {
       this.videoEl.play().catch((err) => {
         if (err && err.name === "AbortError") return; // 被 pause/切源打断，不算失败
-        this.flash("播放失败：" + err);
+        this.flash(t("播放失败：", "Playback failed: ") + err);
       });
     } else {
       this.videoEl.pause();
@@ -1441,8 +1442,8 @@ class VideoSplitPanel {
     }
     if (this.rangeHint) {
       this.rangeHint.textContent = this.isMulti()
-        ? "片段边界不可拖 · 双击段内加切点"
-        : "拖动两端裁头尾 · 双击加切点";
+        ? t("片段边界不可拖 · 双击段内加切点", "Clip boundaries are fixed · double-click inside a segment to add a cut")
+        : t("拖动两端裁头尾 · 双击加切点", "Drag the ends to trim · double-click to add a cut");
     }
   }
 
@@ -1519,7 +1520,7 @@ class VideoSplitPanel {
       ctx.font = `500 11px ${MONOF}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(this.isMulti() ? "导入分段视频后，这里按片段顺序排开" : "选择视频后在这里拖切点", w / 2, h / 2);
+      ctx.fillText(this.isMulti() ? t("导入分段视频后，这里按片段顺序排开", "After importing segment videos, clips are laid out here in order") : t("选择视频后在这里拖切点", "After selecting a video, drag cut points here"), w / 2, h / 2);
       ctx.textAlign = "left";
       ctx.textBaseline = "alphabetic";
       return;
@@ -1752,19 +1753,19 @@ class VideoSplitPanel {
   async importVideos(mode) {
     const folder = mode === "folder";
     try {
-      this.flash(folder ? "选择分段视频文件夹…（弹窗在电脑桌面上）" : "选择分段视频（可多选）…");
+      this.flash(folder ? t("选择分段视频文件夹…（弹窗在电脑桌面上）", "Select segment-video folder… (dialog on your desktop)") : t("选择分段视频（可多选）…", "Select segment videos (multi-select)…"));
       const res = await api.fetchApi("/dogking-tools/import_videos", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode: folder ? "folder" : "files" }),
       });
       const data = await res.json();
-      if (data?.error) return this.flash("导入失败：" + data.error);
-      if (data?.canceled || data?.cancelled) return this.flash("已取消");
-      if (!data?.clips?.length && !data?.errors?.length) return this.flash("已取消（没有选中视频）");
+      if (data?.error) return this.flash(t("导入失败：", "Import failed: ") + data.error);
+      if (data?.canceled || data?.cancelled) return this.flash(t("已取消", "Cancelled"));
+      if (!data?.clips?.length && !data?.errors?.length) return this.flash(t("已取消（没有选中视频）", "Cancelled (no video selected)"));
       this.applyClips(data?.clips || [], data?.errors || []);
     } catch (err) {
-      this.flash("导入分段视频失败：" + err);
+      this.flash(t("导入分段视频失败：", "Failed to import segment videos: ") + err);
     }
   }
 
@@ -1776,7 +1777,7 @@ class VideoSplitPanel {
         duration: Math.max(0, Number(clip?.duration) || 0),
       }))
       .filter((clip) => clip.path && clip.duration > 0);
-    if (!list.length) return this.flash("没读到可用的分段视频");
+    if (!list.length) return this.flash(t("没读到可用的分段视频", "No usable segment videos found"));
 
     this.clips = list.slice(0, MAX_CLIPS);
     // 分段视频模式不用母片：视频路径清空，时间轴长度全由片段累加
@@ -1803,14 +1804,14 @@ class VideoSplitPanel {
     this.renderList();
     this.promptFile = "";
     this.lastSig = "";
-    if (this.promptEl) this.promptEl.textContent = "未导入提示词文件";
-    this.nameEl.textContent = `分段视频 · ${this.clips.length} 段 · 总 ${fmt(this.duration)}`;
+    if (this.promptEl) this.promptEl.textContent = t("未导入提示词文件", "No prompt file imported");
+    this.nameEl.textContent = t(`分段视频 · ${this.clips.length} 段 · 总 ${fmt(this.duration)}`, `Segment videos · ${this.clips.length} segs · total ${fmt(this.duration)}`);
     this.updateRangeLabel();
     this.updateExecInfo();
     this.loadActiveClip();
     this.draw();
-    const warn = errors.length ? `；${errors.length} 个文件读不了，详见控制台` : "";
-    this.flash(`已导入 ${this.clips.length} 段片段（总 ${this.duration.toFixed(2)}s）${warn}`);
+    const warn = errors.length ? t(`；${errors.length} 个文件读不了，详见控制台`, `; ${errors.length} file(s) unreadable, see console`) : "";
+    this.flash(t(`已导入 ${this.clips.length} 段片段（总 ${this.duration.toFixed(2)}s）${warn}`, `Imported ${this.clips.length} segments (total ${this.duration.toFixed(2)}s)${warn}`));
     for (const item of errors.slice(0, 5)) console.warn("[dogking-tools] 片段读取失败", item);
   }
 
@@ -1824,11 +1825,11 @@ class VideoSplitPanel {
         body: JSON.stringify({ path: "", clips }),
       });
       const data = await res.json();
-      if (data?.error) return this.flash("导入失败：" + data.error);
-      if (data?.canceled || data?.cancelled) return this.flash("已取消");
+      if (data?.error) return this.flash(t("导入失败：", "Import failed: ") + data.error);
+      if (data?.canceled || data?.cancelled) return this.flash(t("已取消", "Cancelled"));
       this.applyPromptData(data);
     } catch (err) {
-      this.flash("导入分段提示词失败：" + err);
+      this.flash(t("导入分段提示词失败：", "Failed to import segment prompts: ") + err);
     }
   }
 
@@ -1840,7 +1841,7 @@ class VideoSplitPanel {
    */
   applyPromptData(data) {
     const segsIn = Array.isArray(data?.segments) ? data.segments : [];
-    if (!segsIn.length) return this.flash("提示词文件里没有分段");
+    if (!segsIn.length) return this.flash(t("提示词文件里没有分段", "No segments in the prompt file"));
 
     const warnings = [];
     const pushWarn = (text) => { if (text && !warnings.includes(text)) warnings.push(text); };
@@ -1883,7 +1884,7 @@ class VideoSplitPanel {
           if (hit) {
             slots[slot - 1] = hit;
           } else {
-            pushWarn(`图${slot}（${pic?.name || "?"}）本机找不到，槽位留空`);
+            pushWarn(t(`图${slot}（${pic?.name || "?"}）本机找不到，槽位留空`, `Image ${slot} (${pic?.name || "?"}) not found locally; slot left empty`));
           }
         }
         const clean = cleanPaths(slots, MAX_REFS);
@@ -1897,7 +1898,7 @@ class VideoSplitPanel {
 
     const multi = this.clips.length > 0;
     if (!multi && segsIn.some((item) => item.video || item.resolved_video)) {
-      pushWarn("文件里写着片段文件名，但还没导入分段视频；先点「导入分段视频」再导入本文件，片段才会对上");
+      pushWarn(t("文件里写着片段文件名，但还没导入分段视频；先点「导入分段视频」再导入本文件，片段才会对上", "The file lists clip filenames but segment videos are not imported yet; click Import segment videos first, then import this file so clips match"));
     }
     const findClip = (key) => {
       const text = String(key || "").trim();
@@ -1997,7 +1998,7 @@ class VideoSplitPanel {
       }
     }
 
-    if (!out.length) return this.flash("没有一段能对上片段：检查提示词文件里的 video 字段");
+    if (!out.length) return this.flash(t("没有一段能对上片段：检查提示词文件里的 video 字段", "No segment matches a clip: check the video field in the prompt file"));
 
     this.segments = out;
     this.active = 0;
@@ -2011,7 +2012,7 @@ class VideoSplitPanel {
     this.updateExecInfo();
 
     if (multi) {
-      this.nameEl.textContent = `分段视频 · ${this.clips.length} 段 · 总 ${fmt(this.duration)}`;
+      this.nameEl.textContent = t(`分段视频 · ${this.clips.length} 段 · 总 ${fmt(this.duration)}`, `Segment videos · ${this.clips.length} segs · total ${fmt(this.duration)}`);
       this.loadActiveClip();
     } else {
       const path = String(this.readWidget("视频路径") || "").trim();
@@ -2020,13 +2021,13 @@ class VideoSplitPanel {
     this.draw();
 
     const file = baseName(String(data?.path || ""));
-    if (this.promptEl) this.promptEl.textContent = file || "已导入";
-    const extra = skipped ? `，${skipped} 段没对上片段/时间无效` : "";
-    this.flash(`已导入 ${out.length} 段提示词${file ? "（" + file + "）" : ""}${extra}`);
+    if (this.promptEl) this.promptEl.textContent = file || t("已导入", "Imported");
+    const extra = skipped ? t(`，${skipped} 段没对上片段/时间无效`, `; ${skipped} segment(s) unmatched / invalid time`) : "";
+    this.flash(t(`已导入 ${out.length} 段提示词${file ? "（" + file + "）" : ""}${extra}`, `Imported ${out.length} segment prompts${file ? " (" + file + ")" : ""}${extra}`));
     for (const text of (data?.warnings || []).concat(warnings)) {
       console.warn("[dogking-tools] 分段提示词", text);
     }
-    if (warnings.length) this.flash(`参考图有 ${warnings.length} 条要留意：${warnings[0]}`);
+    if (warnings.length) this.flash(t(`参考图有 ${warnings.length} 条要留意：${warnings[0]}`, `${warnings.length} reference-image note(s): ${warnings[0]}`));
   }
 
   /* ---------------- 分段操作 ---------------- */
@@ -2081,7 +2082,7 @@ class VideoSplitPanel {
   }
 
   cutAtPlayhead() {
-    if (!this.duration) return this.flash(this.isMulti() ? "先导入分段视频" : "先选择视频");
+    if (!this.duration) return this.flash(this.isMulti() ? t("先导入分段视频", "Import segment videos first") : t("先选择视频", "Select a video first"));
     if (this.isMulti()) {
       const seg = this.segments[this.active];
       if (!seg) return;
@@ -2108,7 +2109,7 @@ class VideoSplitPanel {
       this.segments = [{ start: 0, end: this.duration, prompt: "", images: [] }];
     }
     const idx = this.segments.findIndex((s) => t > s.start + MIN_GAP && t < s.end - MIN_GAP);
-    if (idx < 0) return this.flash("切点太靠近段边，拖开一点再切");
+    if (idx < 0) return this.flash(t("切点太靠近段边，拖开一点再切", "Cut too close to a segment edge; drag it away and retry"));
     const seg = this.segments[idx];
     const right = { start: t, end: seg.end, prompt: seg.prompt || "", images: (seg.images || []).slice() };
     seg.end = t;
@@ -2127,7 +2128,7 @@ class VideoSplitPanel {
     if (!seg) return;
     const cut = Number(t) || 0;
     if (cut <= seg.start + MIN_GAP || cut >= seg.end - MIN_GAP) {
-      return this.flash("切点太靠近段边，拖开一点再切");
+      return this.flash(t("切点太靠近段边，拖开一点再切", "Cut too close to a segment edge; drag it away and retry"));
     }
     const right = {
       start: cut,
@@ -2151,7 +2152,7 @@ class VideoSplitPanel {
   }
 
   splitEvenly() {
-    if (!this.duration) return this.flash(this.isMulti() ? "先导入分段视频" : "先选择视频");
+    if (!this.duration) return this.flash(this.isMulti() ? t("先导入分段视频", "Import segment videos first") : t("先选择视频", "Select a video first"));
     const sec = Math.max(SEG_MIN, Number(this.secInput.value) || 5);
 
     if (this.isMulti()) {
@@ -2331,8 +2332,8 @@ class VideoSplitPanel {
       const empty = document.createElement("div");
       empty.className = "dk-vs-empty";
       empty.textContent = this.isMulti()
-        ? "还没有分段：点「清空」按每条片段建一段，或「自动等分」"
-        : "没有分段：先选视频，再点「自动等分」或双击时间轴加切点";
+        ? t("还没有分段：点「清空」按每条片段建一段，或「自动等分」", "No segments yet: click Clear to make one segment per clip, or Auto split")
+        : t("没有分段：先选视频，再点「自动等分」或双击时间轴加切点", "No segments: select a video, then click Auto split or double-click the timeline to add cuts");
       this.listEl.appendChild(empty);
       return;
     }
@@ -2351,17 +2352,17 @@ class VideoSplitPanel {
       t.textContent = `#${i + 1}${tag}  ${fmt(seg.start)} – ${fmt(seg.end)}  (${dur.toFixed(2)}s)`;
       const btnRef = document.createElement("button");
       btnRef.className = "dk-vs-refbtn" + (this.refOpen === i ? " on" : "");
-      btnRef.textContent = `参考图 ${(seg.images || []).length}/6`;
-      btnRef.title = "这一段单独用一组参考图；留空就用全局";
+      btnRef.textContent = t(`参考图 ${(seg.images || []).length}/6`, `Refs ${(seg.images || []).length}/6`);
+      btnRef.title = t("这一段单独用一组参考图；留空就用全局", "This segment uses its own reference images; leave empty to use global");
       const btnDel = document.createElement("button");
       btnDel.className = "dk-vs-delbtn";
-      btnDel.textContent = "删除";
+      btnDel.textContent = t("删除", "Delete");
       head.append(t, btnRef, btnDel);
 
       const prompt = document.createElement("textarea");
       prompt.className = "dk-vs-prompt";
       prompt.rows = estimateRows(seg.prompt);
-      prompt.placeholder = "本段提示词（留空用全局）";
+      prompt.placeholder = t("本段提示词（留空用全局）", "Segment prompt (empty = global)");
       prompt.value = seg.prompt || "";
       prompt.addEventListener("pointerdown", (e) => e.stopPropagation());
       prompt.addEventListener("keydown", (e) => e.stopPropagation());
@@ -2508,8 +2509,8 @@ class VideoSplitPanel {
     const titleX = g.pad + 13;
     ctx.fillStyle = "#dbe4f6";
     ctx.font = `bold 11px ${SANS}`;
-    ctx.fillText("全局参考图", titleX, ty);
-    const tw = ctx.measureText("全局参考图").width;
+    ctx.fillText(t("全局参考图", "Global reference images"), titleX, ty);
+    const tw = ctx.measureText(t("全局参考图", "Global reference images")).width;
 
     const cntTxt = `${this.globalRefs.length}/${MAX_REFS}`;
     ctx.font = `600 9.5px ${MONO}`;
@@ -2525,7 +2526,7 @@ class VideoSplitPanel {
 
     const sr = this.refShortRect();
     if (sr) {
-      const txt = `短边 ${this.refShort} px`;
+      const txt = t(`短边 ${this.refShort} px`, `Short edge ${this.refShort} px`);
       ctx.font = `600 9.5px ${MONO}`;
       const pw = ctx.measureText(txt).width + 18;
       const px = sr.x + sr.w - pw;
@@ -2615,7 +2616,7 @@ class VideoSplitPanel {
         ctx.fillText("＋", r.x + r.w / 2, r.y + r.h / 2 - 7);
         ctx.fillStyle = "#6c7f9f";
         ctx.font = `500 9.5px ${MONO}`;
-        ctx.fillText(`图${i + 1}`, r.x + r.w / 2, r.y + r.h / 2 + 11);
+        ctx.fillText(t(`图${i + 1}`, `Img ${i + 1}`), r.x + r.w / 2, r.y + r.h / 2 + 11);
         ctx.textAlign = "left";
         ctx.textBaseline = "alphabetic";
       }
@@ -2690,7 +2691,7 @@ class VideoSplitPanel {
   async pickGlobalRefAt(index) {
     const replacing = Boolean(this.globalRefs[index]);
     const room = MAX_REFS - this.globalRefs.length + (replacing ? 1 : 0);
-    if (room <= 0) return this.flash("全局参考图已经 6 张了");
+    if (room <= 0) return this.flash(t("全局参考图已经 6 张了", "Global reference images already at 6"));
     try {
       const res = await api.fetchApi("/dogking-tools/select_images", {
         method: "POST",
@@ -2708,9 +2709,9 @@ class VideoSplitPanel {
       this.writeRefs();
       this.refreshCanvas();
       this.renderList();
-      this.flash(`全局参考图 ${this.globalRefs.length}/${MAX_REFS} 张`);
+      this.flash(t(`全局参考图 ${this.globalRefs.length}/${MAX_REFS} 张`, `Global refs ${this.globalRefs.length}/${MAX_REFS}`));
     } catch (err) {
-      this.flash("选参考图失败：" + err);
+      this.flash(t("选参考图失败：", "Failed to select reference images: ") + err);
     }
   }
 
@@ -2820,7 +2821,7 @@ class VideoSplitPanel {
     for (let i = 0; i < MAX_REFS; i += 1) {
       const slot = document.createElement("div");
       slot.className = "dk-vs-slot";
-      slot.title = paths[i] ? `${paths[i]}（拖动换顺序，单击换图，× 删除）` : "点这里加图";
+      slot.title = paths[i] ? t(`${paths[i]}（拖动换顺序，单击换图，× 删除）`, `${paths[i]} (drag to reorder, click to replace, × to delete)`) : t("点这里加图", "Click to add image");
       slot.dataset.index = String(i);
       if (paths[i]) {
         const img = document.createElement("img");
@@ -2833,7 +2834,7 @@ class VideoSplitPanel {
         const remove = document.createElement("button");
         remove.className = "dk-vs-slot-x";
         remove.textContent = "×";
-        remove.title = "移除这张参考图";
+        remove.title = t("移除这张参考图", "Remove this reference image");
         remove.draggable = false;
         remove.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -2871,7 +2872,7 @@ class VideoSplitPanel {
         if (scope === "global") {
           const tag = document.createElement("span");
           tag.className = "dk-vs-slot-tag";
-          tag.textContent = `图${i + 1}`;
+          tag.textContent = t(`图${i + 1}`, `Img ${i + 1}`);
           slot.appendChild(tag);
         }
         slot.addEventListener("click", (e) => {
@@ -2909,7 +2910,7 @@ class VideoSplitPanel {
       ? this.globalRefs
       : (this.segments[segIndex]?.images || []);
     const room = MAX_REFS - list.length;
-    if (room <= 0) return this.flash("这一段已经 6 张了");
+    if (room <= 0) return this.flash(t("这一段已经 6 张了", "This segment already has 6 images"));
     try {
       const res = await api.fetchApi("/dogking-tools/select_images", {
         method: "POST",
@@ -2931,9 +2932,9 @@ class VideoSplitPanel {
         this.commit();
         this.renderList();
       }
-      this.flash(`已加入 ${picked.length} 张参考图`);
+      this.flash(t(`已加入 ${picked.length} 张参考图`, `Added ${picked.length} reference images`));
     } catch (err) {
-      this.flash("选参考图失败：" + err);
+      this.flash(t("选参考图失败：", "Failed to select reference images: ") + err);
     }
   }
 
@@ -2943,7 +2944,7 @@ class VideoSplitPanel {
     if (!seg) return;
     const replacing = Boolean((seg.images || [])[index]);
     const room = MAX_REFS - (seg.images || []).length + (replacing ? 1 : 0);
-    if (room <= 0) return this.flash("这一段已经 6 张了");
+    if (room <= 0) return this.flash(t("这一段已经 6 张了", "This segment already has 6 images"));
     try {
       const res = await api.fetchApi("/dogking-tools/select_images", {
         method: "POST",
@@ -2959,9 +2960,9 @@ class VideoSplitPanel {
       seg.images = cleanPaths(imgs.concat(picked.slice(1)));
       this.commit();
       this.renderList();
-      this.flash(`本段 图${index + 1} 已换`);
+      this.flash(t(`本段 图${index + 1} 已换`, `Segment image ${index + 1} replaced`));
     } catch (err) {
-      this.flash("选参考图失败：" + err);
+      this.flash(t("选参考图失败：", "Failed to select reference images: ") + err);
     }
   }
 
@@ -2997,11 +2998,11 @@ class VideoSplitPanel {
       this.writeRefs();
       this.renderGlobalRefs();
       this.renderList();
-      this.flash(`图${from + 1} → 图${to + 1}`);
+      this.flash(t(`图${from + 1} → 图${to + 1}`, `Img ${from + 1} → Img ${to + 1}`));
     } else {
       this.commit();
       this.renderList();
-      this.flash(`本段 图${from + 1} → 图${to + 1}`);
+      this.flash(t(`本段 图${from + 1} → 图${to + 1}`, `Segment Img ${from + 1} → Img ${to + 1}`));
     }
   }
 
@@ -3009,13 +3010,13 @@ class VideoSplitPanel {
 
   updateRangeLabel() {
     const r = this.range();
-    const mode = this.isMulti() ? "分段视频" : "选区";
-    this.rangeEl.textContent = `${mode} ${fmt(r.start)} – ${fmt(r.end)}  (${Math.max(0, r.end - r.start).toFixed(2)}s · ${this.segments.length} 段)`;
+    const mode = this.isMulti() ? t("分段视频", "Segments") : t("选区", "Range");
+    this.rangeEl.textContent = t(`${mode} ${fmt(r.start)} – ${fmt(r.end)}  (${Math.max(0, r.end - r.start).toFixed(2)}s · ${this.segments.length} 段)`, `${mode} ${fmt(r.start)} – ${fmt(r.end)}  (${Math.max(0, r.end - r.start).toFixed(2)}s · ${this.segments.length} segs)`);
   }
 
   updateExecInfo() {
     const rawMode = String(this.readWidget("输出模式") || "顺序");
-    const mode = rawMode === "单段" ? "单段" : "顺序";
+    const mode = rawMode === "单段" ? t("单段", "Single") : t("顺序", "Sequential");
     const autoRaw = this.readWidget("自动连续");
     const autoOn = autoRaw === true || String(autoRaw).toLowerCase() === "true" || Number(autoRaw) === 1;
     const idx = this.segments.length ? this.active + 1 : 0;
@@ -3023,9 +3024,9 @@ class VideoSplitPanel {
     const seg = this.segments[this.active];
     const cur = seg ? Math.max(0, Number(seg.end) - Number(seg.start)).toFixed(2) : "0.00";
     const refs = seg && seg.images && seg.images.length
-      ? `${seg.images.length} 张段内参考图`
-      : "全局参考图";
-    const base = `${mode} · ${idx}/${total} 段 · 本段 ${cur}s · ${refs} · 自动连续 ${autoOn ? "开" : "关"}`;
+      ? t(`${seg.images.length} 张段内参考图`, `${seg.images.length} segment refs`)
+      : t("全局参考图", "Global reference images");
+    const base = t(`${mode} · ${idx}/${total} 段 · 本段 ${cur}s · ${refs} · 自动连续 ${autoOn ? "开" : "关"}`, `${mode} · ${idx}/${total} segs · this ${cur}s · ${refs} · auto-continue ${autoOn ? "on" : "off"}`);
     const tail = this.isMulti() && seg?.name ? ` · ${this.shortName(seg.name)}` : "";
     this.execEl.textContent = base + tail;
     if (this.jumpInput && document.activeElement !== this.jumpInput) {
@@ -3051,23 +3052,23 @@ class VideoSplitPanel {
         body: JSON.stringify({ node: key }),
       });
       const data = await res.json();
-      if (!data?.ok) return this.flash(data?.error || "重置失败");
+      if (!data?.ok) return this.flash(data?.error || t("重置失败", "Reset failed"));
       this.active = 0;
       this.writeWidget("当前段", 1);
       this.renderList();
       this.updateExecInfo();
       this.loadActiveClip();
       this.draw();
-      this.flash(this.segments.length ? "已回到第 1 段 · 下次从 1 开始" : "已清空顺序游标（还没有分段）");
+      this.flash(this.segments.length ? t("已回到第 1 段 · 下次从 1 开始", "Back to segment 1 · next run starts at 1") : t("已清空顺序游标（还没有分段）", "Sequential cursor cleared (no segments yet)"));
     } catch (err) {
-      this.flash("重置失败：" + err);
+      this.flash(t("重置失败：", "Reset failed: ") + err);
     }
   }
 
   /** 把顺序游标设到面板填的那一段：下次执行从它开始，已生成的片段不动。 */
   async jumpSequence() {
     const total = this.segments.length;
-    if (!total) return this.flash("还没有分段");
+    if (!total) return this.flash(t("还没有分段", "No segments yet"));
     const raw = Number.parseInt(this.jumpInput.value, 10);
     const seg = Math.min(Math.max(Number.isFinite(raw) ? raw : 1, 1), total);
     this.jumpInput.value = String(seg);
@@ -3078,12 +3079,12 @@ class VideoSplitPanel {
         body: JSON.stringify({ node: String(this.node.id ?? ""), index: seg - 1 }),
       });
       const data = await res.json();
-      if (!data?.ok) return this.flash(data?.error || "跳转失败");
+      if (!data?.ok) return this.flash(data?.error || t("跳转失败", "Jump failed"));
       this.setActive(seg - 1);
       this.updateExecInfo();
-      this.flash(`已跳到第 ${seg} 段 · 下次从 ${seg} 开始`);
+      this.flash(t(`已跳到第 ${seg} 段 · 下次从 ${seg} 开始`, `Jumped to segment ${seg} · next run starts at ${seg}`));
     } catch (err) {
-      this.flash("跳转失败：" + err);
+      this.flash(t("跳转失败：", "Jump failed: ") + err);
     }
   }
 
@@ -3170,7 +3171,7 @@ if (app && api) {
         };
 
         // 内部字段：值照常提交，但节点上不显示
-        for (const name of ["分段数据", "参考图数据", "全局提示词", "分段视频数据"]) {
+        for (const name of ["分段数据", "参考图数据", t("全局提示词", "Global prompt"), "分段视频数据"]) {
           const w = (node.widgets || []).find((x) => x.name === name);
           if (!w) continue;
           w.type = "dogkingHidden";
@@ -3196,7 +3197,7 @@ if (app && api) {
         skinGlassNode(node, {
           accent: "#f0b45c",
           accent2: "#ff86a8",
-          placeholders: { "视频路径": "未选择视频（可点面板「选择视频」）" },
+          placeholders: { "视频路径": t("未选择视频（可点面板「选择视频」）", "No video selected (click Select video on the panel)") },
         });
         ensureOutputs(node, nodeData);
         syncContinuationWidgets(node);
@@ -3229,7 +3230,7 @@ if (app && api) {
           p.writeWidget("当前段", 1);
           p.commit();
           p.promptFile = "";
-          if (p.promptEl) p.promptEl.textContent = "未导入提示词文件";
+          if (p.promptEl) p.promptEl.textContent = t("未导入提示词文件", "No prompt file imported");
           p.lastSig = "";
           p.loadVideo(true);
         });
@@ -3348,7 +3349,7 @@ if (app && api) {
     if (!panel || panel.pendingNext) return;
     if (panel.lastSig && panel.lastSig !== panel.executionSignature()) {
       panel.lastSig = "";
-      panel.flash("界面已改动（换了视频或重新分段），自动连续已暂停 —— 点运行继续");
+      panel.flash(t("界面已改动（换了视频或重新分段），自动连续已暂停 —— 点运行继续", "UI changed (new video or re-segmented); auto-continue paused — click Run to resume"));
       return;
     }
     panel.pendingNext = true;
@@ -3369,7 +3370,7 @@ if (app && api) {
     };
     const onErr = () => {
       clear();
-      panel.flash("自动连续：这一段失败，已停下（修完用「跳到」从这段重来）");
+      panel.flash(t("自动连续：这一段失败，已停下（修完用「跳到」从这段重来）", "Auto-continue: this segment failed and stopped (fix it, then use Jump to retry from here)"));
     };
     const onInt = () => { clear(); };
     api.addEventListener("execution_success", onOk);

@@ -33,6 +33,7 @@
  */
 
 import { skinGlassNode } from "../lib/glass-node.js";
+import { t } from "../lib/i18n.js";
 
 const comfyAPI = window.comfyAPI || {};
 const app = comfyAPI.app?.app;
@@ -1109,10 +1110,10 @@ class AudioSplitPanel {
     /* 全局提示词：原本是节点上的多行 widget，它占掉顶部空白区下半截，
        把参考图第 3 行挡得看不见。挪进面板之后那块空白就整块归参考图。 */
     const gp = el("div", "dk-as-global");
-    gp.appendChild(el("span", "dk-as-global-lbl", "全局提示词"));
+    gp.appendChild(el("span", "dk-as-global-lbl", t("全局提示词", "Global prompt")));
     this.globalPromptEl = el("textarea", "dk-as-global-input");
     this.globalPromptEl.rows = 5;   // 至少显示 5 行（原 2 行，长提示词只能看到开头）
-    this.globalPromptEl.placeholder = "所有段共用；某段自己写了就以那段的为准";
+    this.globalPromptEl.placeholder = t("所有段共用；某段自己写了就以那段的为准", "Shared by all segments; a segment's own prompt overrides it");
     this.globalPromptEl.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.globalPromptEl.addEventListener("keydown", (e) => e.stopPropagation());
     this.globalPromptEl.addEventListener("input", () => {
@@ -1122,12 +1123,12 @@ class AudioSplitPanel {
 
     /* 工具栏 */
     const bar = el("div", "dk-as-bar");
-    this.btnPick = el("button", "", "选择音频/视频");
-    this.btnPick.title = "选音频，或直接选视频（自动取视频里的音轨）";
-    this.btnReload = el("button", "", "重新载入");
-    this.nameEl = el("span", "dk-as-name", "还没选音频或视频");
+    this.btnPick = el("button", "", t("选择音频/视频", "Select audio/video"));
+    this.btnPick.title = t("选音频，或直接选视频（自动取视频里的音轨）", "Pick audio, or a video (its audio track is extracted automatically)");
+    this.btnReload = el("button", "", t("重新载入", "Reload"));
+    this.nameEl = el("span", "dk-as-name", t("还没选音频或视频", "No audio/video selected"));
     this.rangeEl = el("span", "dk-as-range");
-    this.btnPlay = el("button", "", "▶ 试听本段");
+    this.btnPlay = el("button", "", t("▶ 试听本段", "▶ Preview segment"));
     bar.append(this.btnPick, this.btnReload, this.nameEl, this.rangeEl, this.btnPlay);
 
     /* 波形 */
@@ -1143,7 +1144,7 @@ class AudioSplitPanel {
     this.progKnob = el("div", "dk-as-knob");
     this.progTrack.append(this.progTicks, this.progFill, this.progKnob);
     this.progLabel = el("span", "dk-as-proglbl", "00:00.00 / 00:00.00");
-    this.progLabel.title = "当前位置 / 音频总长";
+    this.progLabel.title = t("当前位置 / 音频总长", "Current position / total audio length");
     prog.append(this.progTrack, this.progLabel);
     this.bindProgress();
 
@@ -1151,8 +1152,8 @@ class AudioSplitPanel {
     const exec = el("div", "dk-as-exec");
     this.execDot = el("span", "dk-as-exec-dot");
     this.execEl = el("span", "dk-as-exec-text", "");
-    this.btnResetSeq = el("button", "dk-as-reset", "↺ 回到第 1 段");
-    this.btnResetSeq.title = "清掉顺序游标：下次执行从第 1 段重新开始（切点和提示词都不动）";
+    this.btnResetSeq = el("button", "dk-as-reset", t("↺ 回到第 1 段", "↺ Back to segment 1"));
+    this.btnResetSeq.title = t("清掉顺序游标：下次执行从第 1 段重新开始（切点和提示词都不动）", "Clear the sequential cursor: next run starts at segment 1 (cuts and prompts unchanged)");
 
     /* 跳到指定段：中途断掉 / 想补某一段时用，避免手改 state.json。
        带上它就不用「回第 1 段」把前功尽弃 —— 已生成的片段一个都不动。 */
@@ -1160,9 +1161,9 @@ class AudioSplitPanel {
     this.jumpInput.type = "number";
     this.jumpInput.min = "1";
     this.jumpInput.step = "1";
-    this.jumpInput.title = "下次执行从第几段开始（1 ~ 段数）";
-    this.btnJump = el("button", "dk-as-reset", "跳到");
-    this.btnJump.title = "把顺序游标设到这一段：下次执行从这里开始，已生成的片段不动";
+    this.jumpInput.title = t("下次执行从第几段开始（1 ~ 段数）", "Which segment the next run starts from (1 ~ count)");
+    this.btnJump = el("button", "dk-as-reset", t("跳到", "Jump"));
+    this.btnJump.title = t("把顺序游标设到这一段：下次执行从这里开始，已生成的片段不动", "Set the cursor to this segment: next run starts here, generated segments unchanged");
 
     exec.append(this.execDot, this.execEl, this.jumpInput, this.btnJump, this.btnResetSeq);
 
@@ -1172,20 +1173,20 @@ class AudioSplitPanel {
 
     /* 工具行 */
     const tools = el("div", "dk-as-tools");
-    this.btnCut = el("button", "", "加切点");
-    this.btnCut.title = "在波形上点一下定位（虚线），再点这里就在虚线处切；没定位就切选中段的正中";
-    this.btnEven = el("button", "", "自动等分");
-    this.btnEven.title = "按右边填的秒数从 0 开始等分，之后可以拖切点微调";
+    this.btnCut = el("button", "", t("加切点", "Add cut"));
+    this.btnCut.title = t("在波形上点一下定位（虚线），再点这里就在虚线处切；没定位就切选中段的正中", "Click the waveform to place a guide (dashed), then click here to cut there; without a guide it cuts the middle of the selected segment");
+    this.btnEven = el("button", "", t("自动等分", "Auto split"));
+    this.btnEven.title = t("按右边填的秒数从 0 开始等分，之后可以拖切点微调", "Split evenly from 0 by the seconds on the right, then drag cuts to fine-tune");
     this.secInput = el("input", "dk-as-sec");
     this.secInput.type = "number";
     this.secInput.min = "0.5";
     this.secInput.step = "0.5";
     this.secInput.value = "5";
-    this.secInput.title = "每段目标秒数";
-    this.btnClear = el("button", "", "清空分段");
-    this.btnRange = el("button", "", "选区取整段");
-    this.btnRange.title = "把选区恢复成整段音频（清掉裁剪）";
-    tools.append(this.btnCut, this.btnEven, this.secInput, el("span", "", "秒/段"), this.btnClear, this.btnRange);
+    this.secInput.title = t("每段目标秒数", "Target seconds per segment");
+    this.btnClear = el("button", "", t("清空分段", "Clear segments"));
+    this.btnRange = el("button", "", t("选区取整段", "Full range"));
+    this.btnRange.title = t("把选区恢复成整段音频（清掉裁剪）", "Reset the range to the full audio (clear trimming)");
+    tools.append(this.btnCut, this.btnEven, this.secInput, el("span", "", t("秒/段", "s/seg")), this.btnClear, this.btnRange);
 
     /* 段清单 */
     this.listEl = el("div", "dk-as-list");
@@ -1485,8 +1486,8 @@ class AudioSplitPanel {
     }
     const len = r.end - r.start;
     const full = this.duration && Math.abs(len - this.duration) < 0.01;
-    this.rangeEl.textContent = full ? "选区=整段" : `选区 ${fmtTick(r.start)}–${fmtTick(r.end)} · ${len.toFixed(1)}s`;
-    this.rangeEl.title = "只有选区内的音频会参与分段；拖波形最左/最右那两条线可以改";
+    this.rangeEl.textContent = full ? t("选区=整段", "Range = full") : t(`选区 ${fmtTick(r.start)}–${fmtTick(r.end)} · ${len.toFixed(1)}s`, `Range ${fmtTick(r.start)}–${fmtTick(r.end)} · ${len.toFixed(1)}s`);
+    this.rangeEl.title = t("只有选区内的音频会参与分段；拖波形最左/最右那两条线可以改", "Only audio inside the range is segmented; drag the leftmost/rightmost lines to change it");
   }
 
   /* ---------------- 输出状态 ---------------- */
@@ -1499,18 +1500,19 @@ class AudioSplitPanel {
    */
   updateExecInfo() {
     if (!this.execEl) return;
-    const mode = this.readWidget("输出模式") || "顺序";
+    const rawMode = this.readWidget("输出模式") || "顺序";
+    const mode = rawMode === "单段" ? t("单段", "Single") : t("顺序", "Sequential");
     const total = this.segments.length;
     // 试听中显示正在放的那段，否则显示选中的
     const i = this.playing >= 0 ? this.playing : this.active;
     const seg = this.segments[i];
     if (!seg) {
-      this.execEl.textContent = `${mode} · 还没有分段`;
+      this.execEl.textContent = t(`${mode} · 还没有分段`, `${mode} · no segments yet`);
       if (this.execDot) this.execDot.style.background = "#5c6779";
       return;
     }
     const len = seg.end - seg.start;
-    this.execEl.textContent = `${mode} · 第 ${i + 1} / ${total} 段 · ${len.toFixed(2)}s`;
+    this.execEl.textContent = t(`${mode} · 第 ${i + 1} / ${total} 段 · ${len.toFixed(2)}s`, `${mode} · segment ${i + 1} / ${total} · ${len.toFixed(2)}s`);
     // 输入框跟着高亮段走；正在输入时不要抢用户打的字
     if (this.jumpInput && document.activeElement !== this.jumpInput) {
       this.jumpInput.value = String(i + 1);
@@ -1536,17 +1538,17 @@ class AudioSplitPanel {
       });
       const data = await res.json();
       if (!data?.ok) {
-        this.flash(data?.error || "重置失败");
+        this.flash(data?.error || t("重置失败", "Reset failed"));
         return;
       }
       this.stopPlay();
       this.setActive(0, true);
       this.updateExecInfo();
       this.flash(this.segments.length
-        ? "已回到第 1 段 · 下次从 1 开始"
-        : "已清空顺序游标（还没有分段）");
+        ? t("已回到第 1 段 · 下次从 1 开始", "Back to segment 1 · next run starts at 1")
+        : t("已清空顺序游标（还没有分段）", "Sequential cursor cleared (no segments yet)"));
     } catch (err) {
-      this.flash("重置失败：" + err);
+      this.flash(t("重置失败：", "Reset failed: ") + err);
     }
   }
 
@@ -1560,7 +1562,7 @@ class AudioSplitPanel {
   async jumpSequence() {
     const total = this.segments.length;
     if (!total) {
-      this.flash("还没有分段");
+      this.flash(t("还没有分段", "No segments yet"));
       return;
     }
     const raw = Number.parseInt(this.jumpInput.value, 10);
@@ -1575,15 +1577,15 @@ class AudioSplitPanel {
       });
       const data = await res.json();
       if (!data?.ok) {
-        this.flash(data?.error || "跳转失败");
+        this.flash(data?.error || t("跳转失败", "Jump failed"));
         return;
       }
       this.stopPlay();
       this.setActive(seg - 1, true);
       this.updateExecInfo();
-      this.flash(`已跳到第 ${seg} 段 · 下次从 ${seg} 开始`);
+      this.flash(t(`已跳到第 ${seg} 段 · 下次从 ${seg} 开始`, `Jumped to segment ${seg} · next run starts at ${seg}`));
     } catch (err) {
-      this.flash("跳转失败：" + err);
+      this.flash(t("跳转失败：", "Jump failed: ") + err);
     }
   }
 
@@ -1656,7 +1658,7 @@ class AudioSplitPanel {
     if (!Number.isFinite(t)) return;
     const idx = this.segments.findIndex((s) => t > s.start + MIN_GAP && t < s.end - MIN_GAP);
     if (idx < 0) {
-      this.flash("这个位置切不开：太靠近已有切点（至少留 0.06 秒）");
+      this.flash(t("这个位置切不开：太靠近已有切点（至少留 0.06 秒）", "Cannot cut here: too close to an existing cut (keep at least 0.06s)"));
       return;
     }
     const seg = this.segments[idx];
@@ -1680,7 +1682,7 @@ class AudioSplitPanel {
    */
   cutAtPlayhead() {
     if (!this.duration) {
-      this.flash("先选音频");
+      this.flash(t("先选音频", "Select audio first"));
       return;
     }
     if (!this.segments.length) {
@@ -1701,7 +1703,7 @@ class AudioSplitPanel {
   splitEvenly() {
     const step = Math.max(0.5, Number(this.secInput.value) || 5);
     if (!this.duration) {
-      this.flash("先选音频");
+      this.flash(t("先选音频", "Select audio first"));
       return;
     }
     // 只在选区里等分 —— 头尾不要的部分（选区外）不参与
@@ -1803,7 +1805,7 @@ class AudioSplitPanel {
   makeRefSlot(path, index, opts) {
     const slot = document.createElement("div");
     slot.className = "dk-as-ref-slot" + (path ? " dk-as-ref-slot--has" : "");
-    slot.title = path ? `${path}\n点一下换掉这张` : "点一下选图（可一次多选）";
+    slot.title = path ? t(`${path}\n点一下换掉这张`, `${path}\nclick to replace this image`) : t("点一下选图（可一次多选）", "Click to pick images (multi-select supported)");
 
     if (path) {
       const img = document.createElement("img");
@@ -1828,7 +1830,7 @@ class AudioSplitPanel {
       const del = document.createElement("button");
       del.className = "dk-as-ref-del";
       del.textContent = "×";
-      del.title = "移除这张参考图";
+      del.title = t("移除这张参考图", "Remove this reference image");
       del.addEventListener("pointerdown", (e) => e.stopPropagation());
       del.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1995,8 +1997,8 @@ class AudioSplitPanel {
     const titleX = g.pad + 13;
     ctx.fillStyle = "#dbe4f6";
     ctx.font = `bold 11px ${SANS}`;
-    ctx.fillText("全局参考图", titleX, ty);
-    const tw = ctx.measureText("全局参考图").width;
+    ctx.fillText(t("全局参考图", "Global reference images"), titleX, ty);
+    const tw = ctx.measureText(t("全局参考图", "Global reference images")).width;
 
     const cntTxt = `${this.globalRefs.length}/${MAX_REFS}`;
     ctx.font = `600 9.5px ${MONO}`;
@@ -2013,7 +2015,7 @@ class AudioSplitPanel {
     // 短边（点一下弹输入）：做成胶囊
     const sr = this.refShortRect();
     if (sr) {
-      const txt = `短边 ${this.refShort} px`;
+      const txt = t(`短边 ${this.refShort} px`, `Short edge ${this.refShort} px`);
       ctx.font = `600 9.5px ${MONO}`;
       const pw = ctx.measureText(txt).width + 18;
       const px = sr.x + sr.w - pw;
@@ -2115,7 +2117,7 @@ class AudioSplitPanel {
         ctx.fillText("＋", r.x + r.w / 2, r.y + r.h / 2 - 7);
         ctx.fillStyle = "#6c7f9f";
         ctx.font = `500 9.5px ${MONO}`;
-        ctx.fillText(`图${i + 1}`, r.x + r.w / 2, r.y + r.h / 2 + 11);
+        ctx.fillText(t(`图${i + 1}`, `Img ${i + 1}`), r.x + r.w / 2, r.y + r.h / 2 + 11);
         ctx.textAlign = "left";
         ctx.textBaseline = "alphabetic";
       }
@@ -2225,7 +2227,7 @@ class AudioSplitPanel {
     }
     this.commitRefs();
     this.renderRefs();
-    this.flash(`全局参考图 ${this.globalRefs.length}/${MAX_REFS} 张`);
+    this.flash(t(`全局参考图 ${this.globalRefs.length}/${MAX_REFS} 张`, `Global refs ${this.globalRefs.length}/${MAX_REFS}`));
   }
 
   /** 段内参考图：点空槽补图，点已有槽换那一张 */
@@ -2247,7 +2249,7 @@ class AudioSplitPanel {
     }
     this.commit();
     this.renderList();
-    this.flash(`第 ${segIndex + 1} 段参考图 ${seg.images.length} 张（覆盖全局）`);
+    this.flash(t(`第 ${segIndex + 1} 段参考图 ${seg.images.length} 张（覆盖全局）`, `Segment ${segIndex + 1} refs ${seg.images.length} (override global)`));
   }
 
   /** 弹多选对话框。失败 / 取消都返回空数组，调用方不用管错误分支 */
@@ -2265,7 +2267,7 @@ class AudioSplitPanel {
       }
       return cleanPaths(data?.paths);
     } catch (err) {
-      this.flash("选择参考图失败：" + err);
+      this.flash(t("选择参考图失败：", "Failed to select reference images: ") + err);
       return [];
     }
   }
@@ -2303,21 +2305,21 @@ class AudioSplitPanel {
       this.writeWidget("文件路径", data.path);
       await this.loadPeaks(true);
     } catch (err) {
-      this.flash("选择音频/视频失败：" + err);
+      this.flash(t("选择音频/视频失败：", "Failed to select audio/video: ") + err);
     }
   }
 
   async loadPeaks(resetSegments) {
     const path = this.readWidget("文件路径");
     if (!path) {
-      this.nameEl.textContent = "还没选音频或视频";
+      this.nameEl.textContent = t("还没选音频或视频", "No audio/video selected");
       this.duration = 0;
       this.peaks = [];
       this.draw();
       return;
     }
 
-    this.nameEl.textContent = "解码中…";
+    this.nameEl.textContent = t("解码中…", "Decoding…");
     // 超时兜底：后端解码要是卡住（以前 torchaudio 弹 DLL 框就是这种），
     // 不加这道兜底，界面就永远停在「解码中…」，用户只能重启。
     const ctrl = new AbortController();
@@ -2331,8 +2333,8 @@ class AudioSplitPanel {
       });
       const data = await res.json();
       if (!data?.ok) {
-        this.nameEl.textContent = "读不出来";
-        this.flash(data?.error || "音频解码失败");
+        this.nameEl.textContent = t("读不出来", "Cannot read");
+        this.flash(data?.error || t("音频解码失败", "Audio decode failed"));
         return;
       }
       this.duration = Number(data.duration) || 0;
@@ -2369,11 +2371,11 @@ class AudioSplitPanel {
       this.draw();
     } catch (err) {
       const aborted = err?.name === "AbortError";
-      this.nameEl.textContent = aborted ? "解码超时" : "请求失败";
+      this.nameEl.textContent = aborted ? t("解码超时", "Decode timeout") : t("请求失败", "Request failed");
       this.flash(
         aborted
-          ? "后端解码超时：音频可能太大或格式不支持。换 wav/mp3 再试，或看控制台报错"
-          : "音频解码请求失败：" + err
+          ? t("后端解码超时：音频可能太大或格式不支持。换 wav/mp3 再试，或看控制台报错", "Backend decode timeout: audio may be too large or unsupported. Try wav/mp3, or check the console")
+          : t("音频解码请求失败：", "Audio decode request failed: ") + err
       );
     } finally {
       clearTimeout(timer);
@@ -2494,14 +2496,14 @@ class AudioSplitPanel {
     if (this.playing >= 0) {
       const seg = this.segments[this.playing];
       const range = seg ? ` · ${fmtTime(seg.start)}` : "";
-      this.btnPlay.textContent = `■ 停止试听（第 ${this.playing + 1} 段${range}）`;
-      this.btnPlay.title = "停下";
+      this.btnPlay.textContent = t(`■ 停止试听（第 ${this.playing + 1} 段${range}）`, `■ Stop preview (segment ${this.playing + 1}${range})`);
+      this.btnPlay.title = t("停下", "Stop");
     } else if (this.segments.length) {
-      this.btnPlay.textContent = `▶ 试听第 ${this.active + 1} 段`;
-      this.btnPlay.title = "从这一段的开头播到段尾，播到段尾自动停";
+      this.btnPlay.textContent = t(`▶ 试听第 ${this.active + 1} 段`, `▶ Preview segment ${this.active + 1}`);
+      this.btnPlay.title = t("从这一段的开头播到段尾，播到段尾自动停", "Play from the start of this segment to its end, then stop automatically");
     } else {
-      this.btnPlay.textContent = "▶ 试听本段";
-      this.btnPlay.title = "还没有分段";
+      this.btnPlay.textContent = t("▶ 试听本段", "▶ Preview segment");
+      this.btnPlay.title = t("还没有分段", "No segments yet");
     }
   }
 
@@ -2531,7 +2533,7 @@ class AudioSplitPanel {
     }
     const seg = this.segments[this.active];
     if (!seg || !this.duration) {
-      this.flash("还没有可试听的段");
+      this.flash(t("还没有可试听的段", "No segment to preview yet"));
       return;
     }
     const url = this.audioUrl();
@@ -2544,7 +2546,7 @@ class AudioSplitPanel {
     this.audioEl.play().catch((err) => {
       if (err && err.name === "AbortError") return; // 被 stopPlay/切源打断，不算失败
       this.stopPlay();
-      this.flash("试听失败：" + err);
+      this.flash(t("试听失败：", "Preview failed: ") + err);
     });
     this.updatePlayButton();
     this.paintPlaying();
@@ -2623,7 +2625,7 @@ class AudioSplitPanel {
       ctx.font = `500 11px ${MONOF}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText("选一个音频或视频，波形会画在这里", w / 2, h / 2);
+      ctx.fillText(t("选一个音频或视频，波形会画在这里", "Select an audio or video; the waveform is drawn here"), w / 2, h / 2);
       return;
     }
 
@@ -2841,8 +2843,8 @@ class AudioSplitPanel {
       const hint = document.createElement("div");
       hint.className = "dk-as-empty";
       hint.textContent = this.duration
-        ? "还没有分段：拖波形最左/最右那两条青线框出需要的范围，再点「自动等分」"
-        : "选一个音频或视频开始";
+        ? t("还没有分段：拖波形最左/最右那两条青线框出需要的范围，再点「自动等分」", "No segments yet: drag the leftmost/rightmost cyan lines to set the range, then click Auto split")
+        : t("选一个音频或视频开始", "Select an audio or video to start");
       this.listEl.appendChild(hint);
       this.paintTicks();
       this.updateExecInfo();
@@ -2863,12 +2865,12 @@ class AudioSplitPanel {
       const idx = document.createElement("span");
       idx.className = "dk-as-idx";
       idx.textContent = isPlaying ? "♪" : String(i + 1);
-      idx.title = isPlaying ? "正在试听这一段" : "";
+      idx.title = isPlaying ? t("正在试听这一段", "Previewing this segment") : "";
 
       const time = document.createElement("span");
       time.className = "dk-as-time";
       time.textContent = `${fmtTime(seg.start)}–${fmtTime(seg.end)}`;
-      time.title = "点击试听这一段";
+      time.title = t("点击试听这一段", "Click to preview this segment");
       time.addEventListener("click", () => {
         this.setActive(i, true);
         if (this.playing === i) {
@@ -2884,13 +2886,13 @@ class AudioSplitPanel {
       durEl.className = "dk-as-dur";
       const secs = Math.max(0, seg.end - seg.start);
       durEl.textContent = `${secs.toFixed(secs < 10 ? 2 : 1)}s`;
-      durEl.title = `这一段 ${secs.toFixed(2)} 秒`;
+      durEl.title = t(`这一段 ${secs.toFixed(2)} 秒`, `This segment ${secs.toFixed(2)}s`);
 
       const input = document.createElement("input");
       input.className = "dk-as-prompt";
       input.type = "text";
       input.value = seg.prompt || "";
-      input.placeholder = "沿用全局提示词";
+      input.placeholder = t("沿用全局提示词", "Use global prompt");
       input.addEventListener("pointerdown", (e) => e.stopPropagation());
       input.addEventListener("change", () => {
         this.setSegmentPrompt(seg.uid, input.value);
@@ -2906,16 +2908,16 @@ class AudioSplitPanel {
       const del = document.createElement("button");
       del.className = "dk-as-del";
       del.textContent = "×";
-      del.title = "删除这一段（并入相邻段）";
+      del.title = t("删除这一段（并入相邻段）", "Delete this segment (merge into neighbor)");
       del.addEventListener("click", () => this.removeSegment(i));
 
       // 本段参考图：有图就显示张数并标绿（此时整组覆盖全局），没图显示「＋图」
       const refBtn = document.createElement("button");
       refBtn.className = "dk-as-refbtn" + (seg.images.length ? " dk-as-refbtn--on" : "");
-      refBtn.textContent = seg.images.length ? `图${seg.images.length}` : "＋图";
+      refBtn.textContent = seg.images.length ? t(`图${seg.images.length}`, `Img ${seg.images.length}`) : t("＋图", "+Img");
       refBtn.title = seg.images.length
-        ? `本段用自己这 ${seg.images.length} 张参考图（整组覆盖全局）。点一下管理`
-        : "给这一段单独指定参考图；不设就沿用全局";
+        ? t(`本段用自己这 ${seg.images.length} 张参考图（整组覆盖全局）。点一下管理`, `This segment uses its own ${seg.images.length} refs (override global). Click to manage`)
+        : t("给这一段单独指定参考图；不设就沿用全局", "Assign reference images to this segment; if unset, the global ones are used");
       refBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
       refBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -2951,14 +2953,14 @@ class AudioSplitPanel {
     const note = document.createElement("span");
     note.className = "dk-as-refsub-note";
     note.textContent = seg.images.length
-      ? `本段 ${seg.images.length} 张，整组覆盖全局（全局那 ${this.globalRefs.length} 张不参与）`
-      : "本段没设 → 沿用全局参考图";
+      ? t(`本段 ${seg.images.length} 张，整组覆盖全局（全局那 ${this.globalRefs.length} 张不参与）`, `${seg.images.length} in this segment, overriding global (the ${this.globalRefs.length} global ones are not used)`)
+      : t("本段没设 → 沿用全局参考图", "Not set for this segment → use global reference images");
     head.appendChild(note);
 
     if (seg.images.length) {
       const clear = document.createElement("button");
-      clear.textContent = "清空本段";
-      clear.title = "清掉本段的图，回到沿用全局";
+      clear.textContent = t("清空本段", "Clear segment");
+      clear.title = t("清掉本段的图，回到沿用全局", "Clear this segment's images and revert to global");
       clear.addEventListener("pointerdown", (e) => e.stopPropagation());
       clear.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -2989,7 +2991,7 @@ class AudioSplitPanel {
       ref.row.classList.toggle("dk-as-row--playing", isPlaying);
       ref.row.classList.toggle("dk-as-row--active", i === this.active);
       ref.idx.textContent = isPlaying ? "♪" : String(i + 1);
-      ref.idx.title = isPlaying ? "正在试听这一段" : "";
+      ref.idx.title = isPlaying ? t("正在试听这一段", "Previewing this segment") : "";
     });
     const ref = this.rows[this.playing];
     if (ref) ref.row.scrollIntoView({ block: "nearest" });
@@ -3171,7 +3173,7 @@ if (app && api) {
         // 十几行 —— 节点顶部凭空多出 366px 空白，面板被挤到最底下。
         // 三条都要给：computeSize 管老逻辑，computeLayoutSize 是 1.58 的新钩子，
         // options.multiline 断掉「按行数算高度」这条路。
-        for (const name of ["分段数据", "参考图数据", "全局提示词"]) {
+        for (const name of ["分段数据", "参考图数据", t("全局提示词", "Global prompt")]) {
           const w = (node.widgets || []).find((x) => x.name === name);
           if (!w) continue;
           w.type = "dogkingHidden";
@@ -3204,7 +3206,7 @@ if (app && api) {
         skinGlassNode(node, {
           accent: "#3ddc97",
           accent2: "#5fd4e8",
-          placeholders: { "文件路径": "未选择音频（可点面板「选择音频/视频」）" },
+          placeholders: { "文件路径": t("未选择音频（可点面板「选择音频/视频」）", "No audio selected (click Select audio/video on the panel)") },
         });
 
         // 缩放节点时只标脏重绘（顶部的参考图格子要按新尺寸重排）。
@@ -3379,7 +3381,7 @@ if (app && api) {
     // 所以先比对指纹：界面上还是刚跑的那一套才继续，否则停下来让人自己点。
     const panel = findNodeByKey(pendingNodeKey)?.dkAudio;
     if (panel && panel.lastSig && panel.executionSignature() !== panel.lastSig) {
-      panel.flash("界面参数已改动（换了音频或重新分段），自动连续已暂停 —— 点运行继续");
+      panel.flash(t("界面参数已改动（换了音频或重新分段），自动连续已暂停 —— 点运行继续", "Parameters changed (new audio or re-segmented); auto-continue paused — click Run to resume"));
       return;
     }
 

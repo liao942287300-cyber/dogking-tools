@@ -99,7 +99,7 @@ class _Stub:
 
 
 _real_open = pv._open
-ADDR = "127.0.0.1:9999"  # 非空 → resolve_base 直接返回，不会去探 11 个端口
+ADDR = "127.0.0.1:8765"  # 回环 + PromptVault 端口 → resolve_base 直接返回，不会去探 11 个端口
 
 
 def install(routes=None):
@@ -286,6 +286,28 @@ check("兜底仍有分类", [c["path"] for c in fallback["categories"]], ["场�
 
 # 还原（同一进程里可能还有别的测试）
 pv._open = _real_open
+pv.reset_caches()
+
+
+# ================================================================
+print("\n=== 8. SSRF 防护：手填地址只允许本机 PromptVault 端口 / 运营者配置 ===")
+
+pv.reset_caches()
+check_true("回环 + PromptVault 端口放行", pv.resolve_base("127.0.0.1:8765") is not None)
+check_true("localhost 放行", pv.resolve_base("localhost:8770") is not None)
+check("云元数据地址被拒", pv.resolve_base("http://169.254.169.254/latest"), None)
+check("外网主机被拒", pv.resolve_base("http://example.com"), None)
+check("回环但非 PromptVault 端口被拒", pv.resolve_base("127.0.0.1:9999"), None)
+check("伪装回环的域名被拒", pv.resolve_base("http://127.0.0.1.evil.com"), None)
+check("内网主机被拒", pv.resolve_base("http://192.168.1.50:8765"), None)
+
+# 运营者服务端环境变量配置的地址放行（不受工作流控制），其余仍拒
+os.environ["DOGKING_PV_ADDR"] = "http://192.168.1.50:8765"
+try:
+    check_true("运营者配置的地址放行", pv.resolve_base("http://192.168.1.50:8765") is not None)
+    check("运营者配置之外的主机仍拒", pv.resolve_base("http://10.0.0.9:8765"), None)
+finally:
+    os.environ.pop("DOGKING_PV_ADDR", None)
 pv.reset_caches()
 
 

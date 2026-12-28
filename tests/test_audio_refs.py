@@ -34,11 +34,23 @@ torch = pytest.importorskip("torch")
 Image = pytest.importorskip("PIL.Image")
 
 
+@pytest.fixture(autouse=True)
+def _confine_input(tmp_path):
+    """注册审核后参考图只读 input 内相对路径：把 input 根指到本用例的 tmp_path，
+    并让 audio_split 内部 `from nodes import _resolve_confined` 命中同一个 nodes 实例。"""
+    import sys
+    nodes = _load("nodes", "nodes")
+    sys.modules["nodes"] = nodes
+    nodes._INPUT_ROOT_OVERRIDE = str(tmp_path)
+    yield
+    nodes._INPUT_ROOT_OVERRIDE = None
+
+
 # ---------------------------------------------------------------- 造图
 
 def _make_image(path, w, h, color=(120, 160, 200)):
     Image.new("RGB", (w, h), color).save(path)
-    return str(path)
+    return os.path.basename(str(path))   # 相对 input 的相对路径
 
 
 # ---------------------------------------------------------------- ① 配置容错

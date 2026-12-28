@@ -234,9 +234,9 @@ def read_text(path):
                 return handle.read()
         except (UnicodeDecodeError, UnicodeError) as e:
             errors.append("%s: %s" % (enc, e))
-        except OSError as e:
-            raise ValueError("读不了文件：%s" % e)
-    raise ValueError("文件编码读不出来（试过 utf-8 / gbk / utf-16）：%s" % "；".join(errors[:2]))
+        except OSError:
+            raise ValueError("读不了文件")
+    raise ValueError("文件编码读不出来（试过 utf-8 / gbk / utf-16）")
 
 
 def extract_json(text):
@@ -648,22 +648,32 @@ def normalize_prompt_data(raw, base_dir="", source=""):
     }
 
 
+_SEGMENT_PROMPT_EXTS = {".json", ".txt", ".csv", ".md"}
+
+
 def load_prompt_file(path):
     """
-    读一份分段提示词文件。
+    读一份分段提示词文件（仅限 ComfyUI input 目录内的相对路径）。
 
-    @param {str} path 文件绝对路径
+    注册审核要求：不能借提示词路径读取主机任意文件，也不能回显路径 / OS 错误
+    （会泄露某路径是否存在）。路径走 nodes._resolve_confined 受限解析。
+
+    @param {str} path 相对 input 目录的相对路径
     @returns {dict} 见 `normalize_prompt_data`
-    @throws {ValueError} 文件不存在 / 读不出 / JSON 不合法 / 没有分段
+    @throws {ValueError} 文件不存在 / 越界 / 读不出 / JSON 不合法 / 没有分段
     """
-    path = str(path or "").strip().strip('"')
-    if not path or not os.path.isfile(path):
-        raise ValueError("找不到分段提示词文件：%s" % (path or "(空)"))
+    try:
+        from .nodes import _resolve_confined
+    except ImportError:
+        from nodes import _resolve_confined
+    real, _err = _resolve_confined(path, _SEGMENT_PROMPT_EXTS)
+    if not real or not os.path.isfile(real):
+        raise ValueError("找不到分段提示词文件（只支持 input 目录内的 json/txt/csv/md）")
 
-    raw = extract_json(read_text(path))
-    data = normalize_prompt_data(raw, base_dir=os.path.dirname(os.path.abspath(path)), source=path)
+    raw = extract_json(read_text(real))
+    data = normalize_prompt_data(raw, base_dir=os.path.dirname(real), source=real)
     if not data.get("name"):
-        data["name"] = os.path.basename(path)
+        data["name"] = os.path.basename(real)
     return data
 
 

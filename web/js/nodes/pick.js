@@ -21,6 +21,7 @@
 
 import { app, pvCategories, resetCount } from "../lib/api.js";
 import { setWidgetVisible, hideWidgetAsData } from "../lib/ui.js";
+import { t } from "../lib/i18n.js";
 import {
   createPanelHost,
   readSelection,
@@ -245,7 +246,7 @@ function setupPick(node) {
     onConfirm: (selected) => {
       const count = writeSelection(selW, selected);
       updateSelBadge(node, count);
-      host.setStatus(count ? `已选 ${count} 张` : "未选择图片");
+      host.setStatus(count ? t(`已选 ${count} 张`, `${count} selected`) : t("未选择图片", "No image selected"));
     },
     // onChange 只更新徽标数字：写回统一在 onConfirm 里做，避免同一次交互写两遍。
     onChange: (selected) => {
@@ -255,19 +256,19 @@ function setupPick(node) {
   node.__dkHost = host;
 
   // ---- 按钮 ----
-  const collapseBtn = node.addWidget("button", "收起面板", null, () => {
+  const collapseBtn = node.addWidget("button", t("收起面板", "Collapse Panel"), null, () => {
     const collapsed = host.toggleCollapsed();
     syncCollapseButton(collapseBtn, collapsed);
   });
   collapseBtn.serialize = false;
   node.__dkCollapseBtn = collapseBtn;
 
-  const resetBtn = node.addWidget("button", "重置计数", null, async () => {
+  const resetBtn = node.addWidget("button", t("重置计数", "Reset Counter"), null, async () => {
     try {
       await resetCount({ node: String(node.id) });
-      host.setStatus("计数已重置");
+      host.setStatus(t("计数已重置", "Counter reset"));
     } catch (err) {
-      host.setStatus(`重置失败：${err && err.message ? err.message : err}`);
+      host.setStatus(t(`重置失败：${err && err.message ? err.message : err}`, `Reset failed: ${err && err.message ? err.message : err}`));
     }
   });
   resetBtn.serialize = false;
@@ -359,7 +360,7 @@ async function restorePick(node) {
       }
     });
     syncCollapseButton(node.__dkCollapseBtn, false);
-    host.setStatus(sel.ids.length ? `已选 ${sel.ids.length} 张` : "");
+    host.setStatus(sel.ids.length ? t(`已选 ${sel.ids.length} 张`, `${sel.ids.length} selected`) : "");
   }
 
   applyPickVisibility(node);

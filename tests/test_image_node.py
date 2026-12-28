@@ -15,6 +15,8 @@ spec.loader.exec_module(nodes)
 # 用临时状态文件，绝对不碰用户真实的 state.json
 tmpdir = tempfile.mkdtemp()
 nodes.STATE_FILE = os.path.join(tmpdir, "state.json")
+# 注册审核后媒体路径只认 input 内相对路径：把 input 根指到临时目录，素材用相对路径
+nodes._INPUT_ROOT_OVERRIDE = tmpdir
 
 PASS, FAIL, SKIP = [], [], []
 
@@ -58,17 +60,18 @@ def touch(path):
 
 
 # ---------------------------------------------------------------- 测试素材
-folder_a = os.path.join(tmpdir, "picsA")
-os.makedirs(folder_a, exist_ok=True)
+# folder 变量是相对 input 的相对路径；造文件时拼上 tmpdir 落到磁盘
+folder_a = "picsA"
+os.makedirs(os.path.join(tmpdir, folder_a), exist_ok=True)
 for name in ("a.png", "img1.png", "img2.png", "img10.png", "note.txt"):
-    touch(os.path.join(folder_a, name))
+    touch(os.path.join(tmpdir, folder_a, name))
 
-folder_b = os.path.join(tmpdir, "picsB")
-os.makedirs(folder_b, exist_ok=True)
-touch(os.path.join(folder_b, "only.png"))
+folder_b = "picsB"
+os.makedirs(os.path.join(tmpdir, folder_b), exist_ok=True)
+touch(os.path.join(tmpdir, folder_b, "only.png"))
 
-folder_empty = os.path.join(tmpdir, "picsEmpty")
-os.makedirs(folder_empty, exist_ok=True)
+folder_empty = "picsEmpty"
+os.makedirs(os.path.join(tmpdir, folder_empty), exist_ok=True)
 
 print("=== 1. 数字升序：img2.png 必须排在 img10.png 前面 ===")
 paths, err = nodes.list_images(folder_a, nodes.SORT_NUMERIC)
@@ -165,12 +168,12 @@ check("空文件夹 total", total, 0)
 check("空文件夹 index", index, 0)
 check_true("空文件夹有提示", "没有图片" in status, status)
 
-_, index, total, status = run("Z:/nope/nowhere", node="img_missing")
+_, index, total, status = run("nope_nowhere", node="img_missing")
 check("不存在 total", total, 0)
 check_true("不存在有提示", "文件夹不存在" in status, status)
 
 _, _, _, status = run("", node="img_none")
-check_true("什么都没填有提示", "请先选择图片文件夹" in status, status)
+check_true("什么都没填有提示", "请先选择" in status, status)
 
 print("\n=== 17. 读图失败不打断队列（坏图只报状态）===")
 image, index, total, status = run(folder_a, node="img_broken")
@@ -210,12 +213,12 @@ except Exception as e:  # 独立测试环境可能没有 PIL / torch
 if has_img_stack:
     from PIL import Image as PILImage
 
-    folder_c = os.path.join(tmpdir, "picsC")
-    os.makedirs(folder_c, exist_ok=True)
-    real_png = os.path.join(folder_c, "real.png")
+    folder_c = "picsC"
+    os.makedirs(os.path.join(tmpdir, folder_c), exist_ok=True)
+    real_png = os.path.join(tmpdir, folder_c, "real.png")
     PILImage.new("RGB", (40, 24), (255, 128, 0)).save(real_png)
 
-    tensor, err = nodes._load_image_safe(real_png)
+    tensor, err = nodes._load_image_safe(os.path.join(folder_c, "real.png"))
     check("没有错误", err, None)
     check("形状", tuple(tensor.shape), (1, 24, 40, 3))
     check("dtype", str(tensor.dtype), "torch.float32")
@@ -229,14 +232,20 @@ if has_img_stack:
     check_true("真图无错误状态", status.startswith("第 1/1 张（全部模式 1-1）"), status)
 
     # 灰度图也要转成 3 通道
-    gray_png = os.path.join(folder_c, "gray.png")
+    gray_png = os.path.join(tmpdir, folder_c, "gray.png")
     PILImage.new("L", (10, 10), 200).save(gray_png)
-    g_tensor, g_err = nodes._load_image_safe(gray_png)
+    g_tensor, g_err = nodes._load_image_safe(os.path.join(folder_c, "gray.png"))
     check("灰度图无错误", g_err, None)
     check("灰度图补成 3 通道", tuple(g_tensor.shape), (1, 10, 10, 3))
 
-print("\n" + "=" * 50)
-print(f"通过 {len(PASS)} / 失败 {len(FAIL)} / 跳过 {len(SKIP)}")
-if FAIL:
-    print("失败项:", FAIL)
-    sys.exit(1)
+def test_image_node_suite():
+    """脚本式 check 在 import 时已跑完；给 pytest 一个粗粒度断言入口。"""
+    assert not FAIL, f"test_image_node.py 有 {len(FAIL)} 条断言失败：{FAIL}"
+
+
+if __name__ == "__main__":
+    print("\n" + "=" * 50)
+    print(f"通过 {len(PASS)} / 失败 {len(FAIL)} / 跳过 {len(SKIP)}")
+    if FAIL:
+        print("失败项:", FAIL)
+        sys.exit(1)

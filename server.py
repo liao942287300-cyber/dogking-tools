@@ -74,8 +74,16 @@ TITLE_PROMPT_SEG = "选择分段提示词文件（dogking-seg-prompts json）"
 # 预览和拖切点都会卡；节点后面取帧也按 24fps 处理，提前统一最省事。
 VIDEO_PREVIEW_LONG_EDGE = 1920
 VIDEO_PREVIEW_FPS = 24
-VIDEO_PROXY_DIR = os.path.join(tempfile.gettempdir(), "dogking_video_preview")
 _VIDEO_PROXY_CACHE = {}
+
+
+def _video_proxy_dir():
+    """预览代理统一落在 input/dogking-tools/proxy/，这样 /video_file 的受限解析器
+    （只认 input 内相对路径）也能放行代理文件；放 temp 目录会被越狱防护拦掉。"""
+    from .nodes import _input_directory
+    d = os.path.join(_input_directory(), "dogking-tools", "proxy")
+    os.makedirs(d, exist_ok=True)
+    return d
 
 
 # 缩略图内存缓存：key = (路径, mtime, 大小, 边长)。
@@ -404,23 +412,27 @@ def _ask_folder_tk():
 
 # ---------------------------------------------------------------- 接口实现
 
-def _import_prompt_file_to_input(path):
+def _import_file_to_input(path, exts, subdir, fallback_stem="media"):
     """
-    把用户通过本地对话框选中的提示词文件复制到 ComfyUI input/dogking-tools/prompts/，
-    返回相对 input 目录的路径。节点只允许读取 input 内的相对路径（见 nodes._resolve_input_file）。
+    把用户通过本地对话框选中的任意文件复制到 ComfyUI input/dogking-tools/<subdir>/，
+    返回相对 input 目录的路径。节点/路由只允许读取 input 内的相对路径
+    （见 nodes._resolve_confined），所以选择框选中的素材必须先落进 input。
+
+    文件名做 ASCII 净化 + 内容哈希后缀，避免重名覆盖、避免脏字符越狱。
+    @returns {(str, str)} 相对 input 的路径 / 错误文案（不含主机路径与 OS 错误）
     """
-    from .nodes import _PROMPT_EXTS, _input_directory
+    from .nodes import _input_directory
 
     src = os.path.abspath(path)
     ext = os.path.splitext(src)[1].lower()
-    if ext not in _PROMPT_EXTS:
-        return "", "Only .txt / .csv prompt files are supported"
+    if exts is not None and ext not in exts:
+        return "", "Unsupported file type"
     if not os.path.isfile(src):
-        return "", "Prompt file is not readable"
+        return "", "File is not readable"
 
     base = os.path.basename(src)
     stem, ext = os.path.splitext(base)
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._") or "prompts"
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._") or fallback_stem
     try:
         digest = hashlib.sha1()
         with open(src, "rb") as f:
@@ -428,19 +440,37 @@ def _import_prompt_file_to_input(path):
                 digest.update(chunk)
         tag = digest.hexdigest()[:10]
     except Exception:
-        return "", "Prompt file is not readable"
+        return "", "File is not readable"
 
     root = _input_directory()
-    dest_dir = os.path.join(root, "dogking-tools", "prompts")
+    dest_dir = os.path.join(root, "dogking-tools", subdir)
     dest = os.path.join(dest_dir, f"{stem}-{tag}{ext}")
     try:
         os.makedirs(dest_dir, exist_ok=True)
         if not os.path.isfile(dest):
             shutil.copyfile(src, dest)
     except Exception:
-        return "", "Could not copy prompt file into the ComfyUI input folder"
+        return "", "Could not copy file into the ComfyUI input folder"
     rel = os.path.relpath(dest, root).replace("\\", "/")
     return rel, ""
+
+
+def _rel_input(real):
+    """把 input 内的绝对路径转成相对 input 的路径（回前端用，不泄露主机绝对路径）。"""
+    from .nodes import _input_directory
+    try:
+        return os.path.relpath(real, _input_directory()).replace("\\", "/")
+    except Exception:
+        return os.path.basename(real)
+
+
+def _import_prompt_file_to_input(path):
+    """
+    把用户通过本地对话框选中的提示词文件复制到 ComfyUI input/dogking-tools/prompts/，
+    返回相对 input 目录的路径。节点只允许读取 input 内的相对路径（见 nodes._resolve_input_file）。
+    """
+    from .nodes import _PROMPT_EXTS
+    return _import_file_to_input(path, _PROMPT_EXTS, "prompts", "prompts")
 
 
 async def select_file(request):
@@ -517,15 +547,20 @@ async def select_audio(request):
             )
         else:
             path = _ask_file_tk(FILTER_AUDIO, TITLE_AUDIO)
-        return web.json_response({"path": path or ""})
-    except Exception as e:
-        return web.json_response({"path": "", "error": str(e)})
+        if not path:
+            return web.json_response({"path": ""})
+        from .audio_split import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
+        rel, error = _import_file_to_input(
+            path, tuple(AUDIO_EXTENSIONS) + tuple(VIDEO_EXTENSIONS), "audio", "audio")
+        return web.json_response({"path": rel, "error": error})
+    except Exception:
+        return web.json_response({"path": "", "error": "File dialog failed"})
     finally:
         _dialog_busy.release()
 
 
 async def select_video(request):
-    """弹系统原生文件选择框（只列视频），返回选中的路径。"""
+    """弹系统原生文件选择框（只列视频），把选中文件导入 input 后返回相对路径。"""
     global _dialog_busy
     if not _dialog_busy.acquire(blocking=False):
         return web.json_response({"path": "", "error": "已经有一个选择框开着，先关掉它"})
@@ -538,9 +573,13 @@ async def select_video(request):
             )
         else:
             path = _ask_file_tk(FILTER_VIDEO, TITLE_VIDEO)
-        return web.json_response({"path": path or ""})
-    except Exception as e:
-        return web.json_response({"path": "", "error": str(e)})
+        if not path:
+            return web.json_response({"path": ""})
+        from .video_split import VIDEO_EXTENSIONS
+        rel, error = _import_file_to_input(path, tuple(VIDEO_EXTENSIONS), "video", "video")
+        return web.json_response({"path": rel, "error": error})
+    except Exception:
+        return web.json_response({"path": "", "error": "File dialog failed"})
     finally:
         _dialog_busy.release()
 
@@ -570,7 +609,7 @@ def _video_proxy_for(path):
 
     resolved = resolve_audio_path(path)
     if not resolved:
-        raise FileNotFoundError("找不到视频文件：%s" % (path or "(空)"))
+        raise FileNotFoundError("找不到视频文件")
 
     st = os.stat(resolved)
     key = (os.path.abspath(resolved), int(st.st_mtime), int(st.st_size))
@@ -586,8 +625,8 @@ def _video_proxy_for(path):
     digest = hashlib.md5(
         ("%s|%d|%d|%d|%d" % (key[0], key[1], key[2], VIDEO_PREVIEW_LONG_EDGE, VIDEO_PREVIEW_FPS)).encode("utf-8")
     ).hexdigest()[:16]
-    os.makedirs(VIDEO_PROXY_DIR, exist_ok=True)
-    out_path = os.path.join(VIDEO_PROXY_DIR, digest + ".mp4")
+    proxy_dir = _video_proxy_dir()
+    out_path = os.path.join(proxy_dir, digest + ".mp4")
 
     cached = _VIDEO_PROXY_CACHE.get(key)
     if cached and os.path.isfile(cached):
@@ -643,11 +682,11 @@ async def video_info(request):
 
         resolved = resolve_audio_path(path)
         if not resolved:
-            return {"ok": False, "error": "找不到视频文件：%s" % (path or "(没填路径)")}
+            return {"ok": False, "error": "找不到视频文件（只支持 input 目录内的素材）"}
         try:
             source_info = probe_video(resolved)
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "error": "这个视频读不出来：%s" % e}
+        except Exception:
+            return {"ok": False, "error": "这个视频读不出来"}
 
         proxy = resolved
         normalized = False
@@ -672,8 +711,8 @@ async def video_info(request):
             "fps": info["fps"],
             "has_audio": info["has_audio"],
             "name": os.path.basename(resolved),
-            "path": resolved,
-            "preview_path": proxy,
+            "path": _rel_input(resolved),
+            "preview_path": _rel_input(proxy),
             "normalized": bool(normalized),
             "source_width": source_info["width"],
             "source_height": source_info["height"],
@@ -701,12 +740,12 @@ async def video_file(request):
     resolved = resolve_audio_path(path)
     if not resolved:
         return web.json_response(
-            {"ok": False, "error": "找不到视频文件：%s" % (path or "(空)")}, status=404
+            {"ok": False, "error": "找不到视频文件（只支持 input 目录内的素材）"}, status=404
         )
     ext = os.path.splitext(resolved)[1].lower()
     if ext not in VIDEO_EXTENSIONS:
         return web.json_response(
-            {"ok": False, "error": "只允许视频文件：%s" % ext}, status=403
+            {"ok": False, "error": "只允许视频文件"}, status=403
         )
 
     if use_proxy:
@@ -753,9 +792,17 @@ async def select_images(request):
             paths = await loop.run_in_executor(None, lambda: _ask_images_windows(limit))
         else:
             paths = _ask_images_tk(limit)
-        return web.json_response({"paths": paths or []})
-    except Exception as e:  # noqa: BLE001
-        return web.json_response({"paths": [], "error": str(e)})
+        from .audio_split import IMAGE_EXTENSIONS
+        rels, errors = [], []
+        for p in (paths or []):
+            rel, error = _import_file_to_input(p, tuple(IMAGE_EXTENSIONS), "refs", "ref")
+            if rel:
+                rels.append(rel)
+            elif error:
+                errors.append(error)
+        return web.json_response({"paths": rels, "error": "；".join(errors[:2])})
+    except Exception:
+        return web.json_response({"paths": [], "error": "File dialog failed"})
     finally:
         _dialog_busy.release()
 
@@ -815,17 +862,21 @@ async def import_videos(request):
         paths.sort(key=lambda p: natural_key(os.path.basename(p)))
 
         def _probe(items):
-            from .video_split import probe_video
+            from .video_split import probe_video, VIDEO_EXTENSIONS as _VE
 
             clips, errors = [], []
             for path in items:
+                rel, imp_err = _import_file_to_input(path, tuple(_VE), "video", "clip")
+                if not rel:
+                    errors.append("%s：%s" % (os.path.basename(path), imp_err or "导入失败"))
+                    continue
                 try:
                     info = probe_video(path)
-                except Exception as e:  # noqa: BLE001
-                    errors.append("%s：%s" % (os.path.basename(path), e))
+                except Exception:
+                    errors.append("%s：读不出来" % os.path.basename(path))
                     continue
                 clips.append({
-                    "path": path,
+                    "path": rel,
                     "name": os.path.basename(path),
                     "duration": round(float(info.get("duration") or 0.0), 3),
                     "fps": round(float(info.get("fps") or 0.0), 3),
@@ -838,10 +889,11 @@ async def import_videos(request):
         loop = asyncio.get_running_loop()
         clips, errors = await loop.run_in_executor(None, _probe, paths)
         return web.json_response({
-            "ok": True, "mode": mode, "folder": folder, "clips": clips, "errors": errors,
+            "ok": True, "mode": mode, "folder": os.path.basename(folder) if folder else "",
+            "clips": clips, "errors": errors,
         })
-    except Exception as e:  # noqa: BLE001
-        return web.json_response({"ok": False, "error": str(e), "clips": []})
+    except Exception:
+        return web.json_response({"ok": False, "error": "导入分段视频失败", "clips": []})
     finally:
         _dialog_busy.release()
 
@@ -890,9 +942,14 @@ async def import_refs(request):
             paths = [p for p in (paths or []) if os.path.splitext(p)[1].lower() in IMAGE_EXTENSIONS]
 
         paths.sort(key=lambda p: natural_key(os.path.basename(p)))
-        return web.json_response({"ok": True, "mode": mode, "folder": folder, "paths": paths[:limit]})
-    except Exception as e:  # noqa: BLE001
-        return web.json_response({"ok": False, "error": str(e), "paths": []})
+        rels = []
+        for p in paths[:limit]:
+            rel, _err = _import_file_to_input(p, tuple(IMAGE_EXTENSIONS), "refs", "ref")
+            if rel:
+                rels.append(rel)
+        return web.json_response({"ok": True, "mode": mode, "folder": "", "paths": rels})
+    except Exception:
+        return web.json_response({"ok": False, "error": "导入参考图失败", "paths": []})
     finally:
         _dialog_busy.release()
 
@@ -923,12 +980,18 @@ async def import_prompt_file(request):
                 )
             else:
                 path = _ask_file_tk(FILTER_PROMPT_SEG, TITLE_PROMPT_SEG)
-        except Exception as e:  # noqa: BLE001
-            return web.json_response({"ok": False, "error": str(e)})
+        except Exception:
+            return web.json_response({"ok": False, "error": "File dialog failed"})
         finally:
             _dialog_busy.release()
         if not path:
             return web.json_response({"ok": True, "canceled": True})
+        # 选择框选中的是主机任意位置的文件 → 先导入 input，节点只读 input 内相对路径
+        rel, imp_err = _import_file_to_input(
+            path, {".json", ".txt", ".csv", ".md"}, "prompts", "seg-prompts")
+        if not rel:
+            return web.json_response({"ok": False, "error": imp_err or "导入提示词文件失败"})
+        path = rel
 
     def _work():
         from . import segment_prompts
@@ -952,10 +1015,11 @@ async def import_prompt_file(request):
     try:
         loop = asyncio.get_running_loop()
         payload = await loop.run_in_executor(None, _work)
-    except ValueError as e:
-        return web.json_response({"ok": False, "error": str(e), "path": path})
-    except Exception as e:  # noqa: BLE001
-        return web.json_response({"ok": False, "error": "读不了这个文件：%s" % e, "path": path})
+    except ValueError:
+        return web.json_response(
+            {"ok": False, "error": "分段提示词文件读不出来（只支持 input 目录内的 json/txt/csv/md）"})
+    except Exception:
+        return web.json_response({"ok": False, "error": "读不了这个文件"})
 
     payload["ok"] = True
     payload["path"] = path
@@ -991,11 +1055,11 @@ async def audio_peaks(request):
 
         resolved = resolve_audio_path(path)
         if not resolved:
-            return {"ok": False, "error": "找不到音频文件：%s" % (path or "(没填路径)")}
+            return {"ok": False, "error": "找不到音频文件（只支持 input 目录内的素材）"}
         try:
             duration, rate, peaks, raw = compute_peaks(resolved, buckets)
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "error": "这个音频读不出来：%s" % e}
+        except Exception:
+            return {"ok": False, "error": "这个音频读不出来"}
         return {
             "ok": True,
             "duration": duration,
@@ -1003,7 +1067,7 @@ async def audio_peaks(request):
             "peaks": peaks,
             "rawPeak": raw,
             "name": os.path.basename(resolved),
-            "path": resolved,
+            "path": _rel_input(resolved),
         }
 
     loop = asyncio.get_running_loop()
@@ -1038,22 +1102,22 @@ async def audio_file(request):
     resolved = resolve_audio_path(path)
     if not resolved:
         return web.json_response(
-            {"ok": False, "error": "找不到音频/视频文件：%s" % (path or "(空)")}, status=404
+            {"ok": False, "error": "找不到音频/视频文件（只支持 input 目录内的素材）"}, status=404
         )
 
     ext = os.path.splitext(resolved)[1].lower()
     is_video = ext in VIDEO_EXTENSIONS
     if ext not in AUDIO_EXTENSIONS and not is_video:
-        return web.json_response({"ok": False, "error": "只允许音频/视频文件：%s" % ext}, status=403)
+        return web.json_response({"ok": False, "error": "只允许音频/视频文件"}, status=403)
 
     if is_video:
         # 抽音轨可能要解码整条视频 → 放线程池，别卡住事件循环
         loop = asyncio.get_running_loop()
         try:
             resolved = await loop.run_in_executor(None, ensure_audio_preview, resolved)
-        except Exception as e:  # noqa: BLE001
+        except Exception:
             return web.json_response(
-                {"ok": False, "error": "抽不出视频里的音轨：%s" % e}, status=422
+                {"ok": False, "error": "抽不出视频里的音轨"}, status=422
             )
 
     # FileResponse 会自己处理 Range / ETag / Content-Length
@@ -1118,13 +1182,13 @@ async def image_file(request):
     resolved = resolve_image_path(path)
     if not resolved:
         return web.json_response(
-            {"ok": False, "error": "找不到图片：%s" % (path or "(空)")}, status=404
+            {"ok": False, "error": "找不到图片（只支持 input 目录内的素材）"}, status=404
         )
 
     ext = os.path.splitext(resolved)[1].lower()
     if ext not in IMAGE_EXTENSIONS:
         return web.json_response(
-            {"ok": False, "error": "只允许图片文件：%s" % ext}, status=403
+            {"ok": False, "error": "只允许图片文件"}, status=403
         )
 
     if want_thumb:
@@ -1160,23 +1224,23 @@ async def image_info(request):
 
         resolved = resolve_image_path(path)
         if not resolved:
-            return {"ok": False, "error": "找不到图片：%s" % (path or "(空)")}
+            return {"ok": False, "error": "找不到图片（只支持 input 目录内的素材）"}
         ext = os.path.splitext(resolved)[1].lower()
         if ext not in IMAGE_EXTENSIONS:
-            return {"ok": False, "error": "不是图片文件：%s" % (ext or "无扩展名")}
+            return {"ok": False, "error": "不是图片文件"}
         try:
             from PIL import Image
 
             with Image.open(resolved) as img:
                 width, height = img.size
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "error": "读不出来：%s" % e}
+        except Exception:
+            return {"ok": False, "error": "读不出来"}
         return {
             "ok": True,
             "width": int(width),
             "height": int(height),
             "name": os.path.basename(resolved),
-            "path": resolved,
+            "path": _rel_input(resolved),
         }
 
     loop = asyncio.get_running_loop()

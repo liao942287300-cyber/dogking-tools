@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""路径解析测试：各种脏输入都要能正确识别为绝对路径"""
+"""路径解析测试：媒体路径只允许 input 目录内的相对路径，绝对/UNC/越狱一律拒绝"""
 import importlib.util
 import os
 import sys
@@ -9,30 +9,28 @@ spec = importlib.util.spec_from_file_location("n", os.path.join(HERE, "nodes.py"
 n = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(n)
 
+# 注册审核要求：_resolve_path 不再放行任意绝对路径，只认 input 内相对路径。
 CASES = [
-    ("正常绝对路径", r"C:\Users\demo\Downloads\prompts-100-2026-11-03.txt", "C:"),
-    ("带 BOM", "\ufeffC:\\Users\\demo\\Downloads\\a.txt", "C:"),
-    ("带双引号", '"C:\\Users\\demo\\a.txt"', "C:"),
-    ("带单引号", "'C:\\Users\\demo\\a.txt'", "C:"),
-    ("全角冒号", "C：\\Users\\demo\\a.txt", "C:"),
-    ("零宽空格", "\u200bC:\\Users\\demo\\a.txt", "C:"),
-    ("零宽连接符", "\u200dC:\\Users\\demo\\a.txt", "C:"),
-    ("正斜杠", "C:/Users/demo/a.txt", "C:"),
-    ("UNC", "\\\\nas\\share\\a.txt", "\\\\"),
-    # 独立测试环境没有 folder_paths，相对路径会回退到 abspath；
-    # 真实 ComfyUI 里会解析到 input 目录。这里只要求结果是个绝对路径。
-    ("相对路径", "prompts.txt", None),
+    ("盘符绝对路径", r"C:\Users\demo\Downloads\a.png", False),
+    ("带 BOM 绝对路径", "\ufeffC:\\Users\\demo\\a.png", False),
+    ("带双引号绝对路径", '"C:\\Users\\demo\\a.png"', False),
+    ("全角冒号盘符", "C：\\Users\\demo\\a.png", False),
+    ("正斜杠盘符", "C:/Users/demo/a.png", False),
+    ("UNC 网络共享", "\\\\nas\\share\\a.png", False),
+    ("正斜杠 UNC", "//nas/share/a.png", False),
+    ("根锚定路径", "/etc/passwd", False),
+    ("父目录越狱", "../a.png", False),
+    # 相对路径：解析到 input 目录内（独立测试环境回退到 cwd/input），结果是绝对路径
+    ("相对路径", "dogking-tools/a.png", True),
+    ("反斜杠相对子目录", ".\\dogking-tools\\a.png", True),
 ]
 
 passed, failed = [], []
-for name, raw, expect_prefix in CASES:
+for name, raw, expect_ok in CASES:
     got = n._resolve_path(raw)
-    if expect_prefix is None:
-        ok = os.path.isabs(got)
-    else:
-        ok = got.startswith(expect_prefix)
+    ok = bool(got) if expect_ok else (got == "")
     (passed if ok else failed).append(name)
-    print(f"{'PASS' if ok else 'FAIL'} {name:10s} -> {got}")
+    print(f"{'PASS' if ok else 'FAIL'} {name:14s} -> {got!r}")
 
 print()
 print(f"通过 {len(passed)} / 失败 {len(failed)}")
