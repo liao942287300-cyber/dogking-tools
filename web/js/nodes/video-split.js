@@ -10,6 +10,8 @@
  * 3. 画布尺寸跟容器走。
  */
 
+import { skinGlassNode } from "../lib/glass-node.js";
+
 const comfyAPI = window.comfyAPI || {};
 const app = comfyAPI.app?.app;
 const api = comfyAPI.api?.api;
@@ -68,83 +70,557 @@ function injectStyles() {
   const style = document.createElement("style");
   style.id = "dk-vs-style";
   style.textContent = `
+.dk-vs, .dk-vs * { box-sizing: border-box; }
 .dk-vs {
-  box-sizing: border-box; width: 100%; height: 100%;
-  display: flex; flex-direction: column; gap: 6px;
-  padding: 8px; overflow: hidden;
-  border: 1px solid rgba(120, 150, 210, 0.28);
-  border-radius: 8px; background: #1b1f27; color: #cfd8ea;
-  font: 12px/1.4 ui-monospace, Consolas, monospace; user-select: none;
+  --vs-line: rgba(148, 170, 220, 0.15);
+  --vs-line2: rgba(148, 170, 220, 0.3);
+  --vs-txt: #e7edf9;
+  --vs-dim: #94a3c0;
+  --vs-faint: #64738f;
+  --vs-accent: #6ea8ff;
+  --vs-amber: #f0b45c;
+  --vs-mint: #3ddc97;
+  --vs-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  overflow: hidden;
+  border: 1px solid rgba(110, 150, 230, 0.22);
+  border-radius: 12px;
+  background:
+    radial-gradient(130% 70% at 0% 0%, rgba(80, 120, 255, 0.14), transparent 55%),
+    radial-gradient(120% 60% at 100% 0%, rgba(160, 110, 255, 0.12), transparent 55%),
+    linear-gradient(180deg, #141a27 0%, #0e121b 100%);
+  color: var(--vs-txt);
+  font: 12px/1.35 "Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 10px 30px -18px rgba(0, 0, 0, 0.8);
+}
+.dk-vs::before {
+  content: "";
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(110, 168, 255, 0.8), rgba(167, 139, 250, 0.8), transparent);
 }
 .dk-vs button {
-  background: #26303f; color: #d8e2f3; border: 1px solid #3b4a61;
-  border-radius: 5px; padding: 3px 8px; cursor: pointer; font: inherit;
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.035);
+  color: #c3d0e8;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 22px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s;
 }
-.dk-vs button:hover { background: #334155; }
+.dk-vs button:hover {
+  background: rgba(255, 255, 255, 0.085);
+  border-color: rgba(148, 170, 220, 0.32);
+  color: #eef4ff;
+}
+.dk-vs button:active {
+  background: rgba(110, 168, 255, 0.22);
+  border-color: rgba(110, 168, 255, 0.5);
+}
+.dk-vs button:disabled { opacity: 0.4; cursor: default; }
 .dk-vs input, .dk-vs textarea {
-  background: #11151c; color: #dbe4f5; border: 1px solid #38455a;
-  border-radius: 5px; padding: 3px 6px; font: inherit; outline: none;
-  box-sizing: border-box;
+  background: #0a0e16;
+  color: #dce7fb;
+  border: 1px solid rgba(148, 170, 220, 0.2);
+  border-radius: 7px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
-.dk-vs textarea { resize: vertical; line-height: 1.4; overflow-y: auto; }
-.dk-vs-global { display: flex; align-items: flex-start; gap: 6px; }
-.dk-vs-global-lbl { flex: 0 0 auto; color: #93a7c6; padding-top: 4px; }
-.dk-vs-global-input { flex: 1; min-height: 34px; }
-.dk-vs-refhead { display: flex; align-items: center; gap: 8px; color: #93a7c6; }
-.dk-vs-refhead input { width: 68px; }
+.dk-vs input:focus, .dk-vs textarea:focus {
+  border-color: rgba(110, 168, 255, 0.7);
+  box-shadow: 0 0 0 2px rgba(110, 168, 255, 0.16);
+}
+.dk-vs input[type="number"] { appearance: textfield; -webkit-appearance: textfield; }
+.dk-vs input[type="number"]::-webkit-outer-spin-button,
+.dk-vs input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.dk-vs textarea { resize: vertical; line-height: 1.5; overflow-y: auto; user-select: text; }
+.dk-vs textarea::-webkit-scrollbar { width: 8px; }
+.dk-vs textarea::-webkit-scrollbar-thumb {
+  background: rgba(148, 170, 220, 0.25);
+  border-radius: 4px;
+  border: 2px solid #0a0e16;
+}
+/* 全局提示词卡片 */
+.dk-vs-global {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding: 8px 10px 9px;
+  border-radius: 11px;
+  border: 1px solid var(--vs-line);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.018));
+}
+.dk-vs-global-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #dbe4f6;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.dk-vs-global-lbl::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 3px;
+  background: linear-gradient(135deg, #f0b45c, #ff86a8);
+}
+.dk-vs .dk-vs-global-input {
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 42px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  color: #dce7fb;
+  font: 12px/1.5 var(--vs-mono);
+}
+.dk-vs .dk-vs-global-input::placeholder { color: #4d5b75; }
+.dk-vs-refhead { display: flex; align-items: center; gap: 8px; color: var(--vs-dim); }
+.dk-vs-refhead input { width: 68px; height: 24px; padding: 0 6px; font: 600 11.5px var(--vs-mono); text-align: center; }
 .dk-vs-refs { display: flex; gap: 6px; flex-wrap: wrap; min-height: 62px; }
 .dk-vs-slot {
-  width: 58px; height: 58px; border: 1px dashed #46586f; border-radius: 6px;
-  background: #12161d; display: flex; align-items: center; justify-content: center;
-  cursor: pointer; overflow: hidden; position: relative; color: #6f86a6; font-size: 18px;
+  width: 58px;
+  height: 58px;
+  flex: 0 0 auto;
+  border: 1px dashed rgba(148, 170, 220, 0.3);
+  border-radius: 9px;
+  background: #0b0f18;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  cursor: pointer;
+  overflow: hidden;
+  position: relative;
+  color: #7f95bb;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
 }
+.dk-vs-slot:hover {
+  border-color: rgba(110, 168, 255, 0.6);
+  background: rgba(110, 168, 255, 0.08);
+  box-shadow: 0 6px 16px -10px rgba(110, 168, 255, 0.55);
+}
+.dk-vs-slot-plus { font: 300 18px/1 var(--vs-mono); color: #7f95bb; pointer-events: none; }
+.dk-vs-slot-tag { font: 500 9px/1.2 var(--vs-mono); letter-spacing: 0.03em; color: #61738f; pointer-events: none; }
+.dk-vs-slot:hover .dk-vs-slot-plus { color: #cfe2ff; }
 .dk-vs-slot img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .dk-vs-slot .dk-vs-slot-x {
-  position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; padding: 0;
-  border: 0; border-radius: 4px; background: rgba(0,0,0,0.62); color: #ffbdbd;
-  font: bold 11px/16px ui-monospace, Consolas, monospace; text-align: center; cursor: pointer;
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 16px;
+  height: 16px;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 5px;
+  background: rgba(6, 9, 15, 0.78);
+  color: #ff9cad;
+  font: 600 11px/14px var(--vs-mono);
+  text-align: center;
+  cursor: pointer;
 }
-.dk-vs-slot .dk-vs-slot-x:hover { background: rgba(180,60,60,0.85); color: #fff; }
-.dk-vs-slot:hover { border-color: #6f9bd6; }
+.dk-vs-slot .dk-vs-slot-x:hover {
+  background: rgba(255, 90, 110, 0.3);
+  border-color: rgba(255, 90, 110, 0.45);
+  color: #fff;
+}
 .dk-vs-slot.dragging { opacity: 0.35; cursor: grabbing; }
-.dk-vs-slot.drag-over { border-color: #5b9dff; box-shadow: 0 0 0 2px rgba(91,157,255,0.45); }
-.dk-vs-bar { display: flex; align-items: center; gap: 6px; }
-.dk-vs-import { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.dk-vs-import button.on { border-color: #6f9bd6; background: #334155; }
-.dk-vs-file { flex: 1; min-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #7f93b0; }
-.dk-vs-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9fb4d2; }
-.dk-vs-time { color: #7f93b0; }
-.dk-vs-video { background: #000; border-radius: 6px; overflow: hidden; flex: 0 0 auto; }
-.dk-vs-video video { width: 100%; height: 176px; object-fit: contain; display: block; pointer-events: auto; cursor: pointer; }
-.dk-vs-scrub { display: flex; align-items: center; flex: 0 0 auto; }
+.dk-vs-slot.drag-over {
+  border-color: #6ea8ff;
+  box-shadow: 0 0 0 2px rgba(110, 168, 255, 0.4), 0 6px 16px -10px rgba(110, 168, 255, 0.55);
+}
+/* 文件 / 播放栏 */
+.dk-vs-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  row-gap: 5px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--vs-line);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
+}
+.dk-vs-bar button:first-child {
+  color: #f4f8ff;
+  font-weight: 600;
+  border-color: rgba(110, 168, 255, 0.55);
+  background: linear-gradient(135deg, rgba(110, 168, 255, 0.32), rgba(167, 139, 250, 0.22));
+  box-shadow: 0 4px 14px -8px rgba(110, 168, 255, 0.7);
+}
+.dk-vs-bar button:first-child:hover {
+  border-color: rgba(140, 188, 255, 0.8);
+  background: linear-gradient(135deg, rgba(110, 168, 255, 0.44), rgba(167, 139, 250, 0.32));
+}
+.dk-vs-bar button:last-of-type {
+  min-width: 34px;
+  color: #ffd9a3;
+  border-color: rgba(240, 180, 92, 0.38);
+  background: rgba(240, 180, 92, 0.1);
+  line-height: 20px;
+}
+.dk-vs-bar button:last-of-type:hover {
+  color: #fff1d8;
+  border-color: rgba(240, 180, 92, 0.62);
+  background: rgba(240, 180, 92, 0.2);
+}
+.dk-vs-import {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  padding: 0 2px;
+}
+.dk-vs-import button { height: 22px; padding: 0 8px; line-height: 20px; font-size: 10.5px; border-radius: 6px; }
+.dk-vs-import button.on {
+  border-color: rgba(110, 168, 255, 0.55);
+  background: rgba(110, 168, 255, 0.16);
+  color: #dbe7ff;
+}
+.dk-vs-file {
+  flex: 1;
+  min-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #7f93b0;
+  font: 500 10.5px var(--vs-mono);
+}
+.dk-vs-name {
+  flex: 1;
+  min-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #b7c9e8;
+  font-size: 11.5px;
+}
+.dk-vs-time {
+  color: #8fa3c2;
+  font: 500 10.5px var(--vs-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* 预览 + 播放条 + 时间轴 */
+.dk-vs-video {
+  background: #06080d;
+  border: 1px solid rgba(148, 170, 220, 0.16);
+  border-radius: 10px;
+  overflow: hidden;
+  flex: 0 0 auto;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.dk-vs-video video {
+  width: 100%;
+  height: 176px;
+  object-fit: contain;
+  display: block;
+  pointer-events: auto;
+  cursor: pointer;
+  background: #06080d;
+}
+.dk-vs-scrub {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 0 2px;
+}
 .dk-vs-scrub input[type="range"] {
-  flex: 1; min-width: 0; height: 15px; margin: 0; padding: 0;
-  accent-color: #5b9dff; cursor: pointer; background: transparent; border: 0;
+  flex: 1;
+  min-width: 0;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
   pointer-events: auto;
 }
-.dk-vs-timeline { height: 88px; position: relative; }
-.dk-vs-timeline canvas { width: 100%; height: 100%; display: block; border-radius: 6px; pointer-events: auto; }
-.dk-vs-range { color: #7f93b0; display: flex; justify-content: space-between; }
-.dk-vs-exec { display: flex; align-items: center; gap: 8px; color: #9fb4d2; flex-wrap: wrap; }
-.dk-vs-exec .dk-vs-info { flex: 1 1 260px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dk-vs-dot { width: 8px; height: 8px; border-radius: 50%; background: #4a8f5b; }
-.dk-vs-jump { width: 56px; flex: 0 0 auto; }
-.dk-vs-seq { padding: 1px 6px; font-size: 11px; flex: 0 0 auto; }
-.dk-vs-flash { color: #e0b872; min-height: 16px; }
-.dk-vs-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.dk-vs-tools input { width: 60px; }
+.dk-vs-scrub input[type="range"]:focus { box-shadow: none; }
+.dk-vs-scrub input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(148, 170, 220, 0.22);
+}
+.dk-vs-scrub input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #eef5ff;
+  border: 2px solid #6ea8ff;
+  box-shadow: 0 0 8px rgba(110, 168, 255, 0.55);
+}
+.dk-vs-timeline {
+  height: 88px;
+  position: relative;
+  flex: 0 0 auto;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 170, 220, 0.18);
+  background: #0a0e16;
+  overflow: hidden;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.dk-vs-timeline canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: auto;
+}
+.dk-vs-range {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2px;
+  color: #9db0d0;
+  font: 500 10.5px var(--vs-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dk-vs-range span:last-child {
+  color: var(--vs-faint);
+  font: 500 10px "Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 执行状态行 */
+.dk-vs-exec {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  row-gap: 5px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(240, 180, 92, 0.22);
+  background: linear-gradient(180deg, rgba(240, 180, 92, 0.1), rgba(240, 180, 92, 0.03));
+  color: #dbe6f9;
+}
+.dk-vs-exec .dk-vs-info {
+  flex: 1 1 280px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #f1f6ff;
+  font: 600 11.5px/1.35 var(--vs-mono);
+  font-variant-numeric: tabular-nums;
+}
+.dk-vs-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--vs-mint);
+  box-shadow: 0 0 0 3px rgba(61, 220, 151, 0.12), 0 0 8px rgba(61, 220, 151, 0.55);
+}
+.dk-vs-jump {
+  width: 52px;
+  height: 22px;
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 6px;
+  font: 600 11.5px var(--vs-mono);
+  text-align: center;
+}
+.dk-vs-seq {
+  height: 22px;
+  padding: 0 8px;
+  line-height: 20px;
+  font-size: 10.5px;
+  border-radius: 6px;
+  flex: 0 0 auto;
+}
+.dk-vs-flash {
+  flex: 0 0 auto;
+  min-height: 16px;
+  color: #ffd692;
+  font-size: 10.5px;
+  line-height: 16px;
+  padding: 0 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dk-vs-flash:not(:empty) {
+  padding: 2px 9px;
+  border-radius: 7px;
+  background: rgba(240, 180, 92, 0.12);
+  border: 1px solid rgba(240, 180, 92, 0.32);
+  line-height: 1.45;
+}
+/* 工具行 */
+.dk-vs-tools {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 0 2px;
+}
+.dk-vs-tools > span { color: var(--vs-faint); font-size: 10px; }
+.dk-vs-tools input {
+  width: 60px;
+  height: 24px;
+  padding: 0 6px;
+  font: 600 11.5px var(--vs-mono);
+  text-align: center;
+}
 .dk-vs-tools .dk-vs-mp { width: 54px; }
-.dk-vs-sep { color: #46586f; }
-.dk-vs-list { flex: 1; min-height: 120px; overflow-y: auto; border-top: 1px solid #2b3545; padding-top: 5px; }
-.dk-vs-row { border: 1px solid #2c3849; border-radius: 6px; margin-bottom: 5px; background: #171c24; }
-.dk-vs-row.active { border-color: #c98b3d; }
-.dk-vs-head { display: flex; align-items: center; gap: 6px; padding: 4px 6px; color: #9db2ce; }
-.dk-vs-head .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dk-vs-head button { padding: 1px 5px; font-size: 11px; }
-.dk-vs-prompt { display: block; width: calc(100% - 12px); margin: 0 6px 5px; min-height: 34px; }
-.dk-vs-segrefs { padding: 0 6px 6px; display: flex; gap: 5px; flex-wrap: wrap; }
-.dk-vs-segrefs .dk-vs-slot { width: 46px; height: 46px; }
-.dk-vs-empty { color: #7588a4; padding: 12px; text-align: center; }
+.dk-vs-tools button:first-child {
+  color: #dbe7ff;
+  border-color: rgba(110, 168, 255, 0.4);
+  background: rgba(110, 168, 255, 0.12);
+}
+.dk-vs-tools button:first-child:hover {
+  background: rgba(110, 168, 255, 0.24);
+  border-color: rgba(110, 168, 255, 0.62);
+}
+.dk-vs-sep { color: var(--vs-faint); }
+/* 段清单 */
+.dk-vs-list {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow-y: auto;
+  padding: 2px 4px 2px 0;
+}
+.dk-vs-list::-webkit-scrollbar { width: 8px; }
+.dk-vs-list::-webkit-scrollbar-track { background: transparent; }
+.dk-vs-list::-webkit-scrollbar-thumb {
+  background: rgba(148, 170, 220, 0.22);
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.dk-vs-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 170, 220, 0.38);
+  background-clip: padding-box;
+}
+.dk-vs-row {
+  border: 1px solid rgba(148, 170, 220, 0.13);
+  border-radius: 10px;
+  margin-bottom: 6px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
+  overflow: hidden;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+.dk-vs-row:hover { border-color: rgba(148, 170, 220, 0.26); }
+.dk-vs-row.active {
+  border-color: rgba(240, 180, 92, 0.65);
+  background: linear-gradient(135deg, rgba(240, 180, 92, 0.16), rgba(255, 134, 168, 0.06));
+  box-shadow: 0 0 0 1px rgba(240, 180, 92, 0.16), 0 8px 20px -14px rgba(240, 180, 92, 0.7);
+}
+.dk-vs-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 5px;
+  color: #a9bbd8;
+}
+.dk-vs-head .t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #cdd9ee;
+  font: 500 11px var(--vs-mono);
+  font-variant-numeric: tabular-nums;
+}
+.dk-vs-row.active .dk-vs-head .t { color: #ffe6bf; }
+.dk-vs-head button {
+  height: 20px;
+  padding: 0 7px;
+  line-height: 18px;
+  font-size: 10px;
+  border-radius: 6px;
+}
+.dk-vs-head .dk-vs-refbtn.on {
+  color: #8ff0c4;
+  border-color: rgba(61, 220, 151, 0.42);
+  background: rgba(61, 220, 151, 0.12);
+}
+.dk-vs-head .dk-vs-delbtn { color: #8d9bb5; }
+.dk-vs-head .dk-vs-delbtn:hover {
+  color: #ff9cad;
+  border-color: rgba(255, 90, 110, 0.35);
+  background: rgba(255, 90, 110, 0.16);
+}
+.dk-vs .dk-vs-prompt {
+  display: block;
+  width: calc(100% - 16px);
+  margin: 0 8px 6px;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid rgba(148, 170, 220, 0.16);
+  border-radius: 8px;
+  background: #0a0e16;
+  color: #dce7fb;
+  font: 11.5px/1.5 var(--vs-mono);
+  outline: none;
+  user-select: text;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.dk-vs .dk-vs-prompt::placeholder { color: #4d5b75; }
+.dk-vs .dk-vs-prompt:focus {
+  border-color: rgba(240, 180, 92, 0.6);
+  box-shadow: 0 0 0 2px rgba(240, 180, 92, 0.14);
+}
+.dk-vs-segrefs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 0 8px 2px;
+  padding: 7px 0 8px;
+  border-top: 1px dashed rgba(148, 170, 220, 0.16);
+}
+.dk-vs-segrefs .dk-vs-slot { width: 46px; height: 46px; border-radius: 8px; }
+.dk-vs-empty {
+  margin: 2px 0;
+  padding: 16px 12px;
+  border: 1px dashed rgba(148, 170, 220, 0.16);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.012);
+  color: #6f7f9b;
+  font-size: 11px;
+  text-align: center;
+}
 `;
   document.head.appendChild(style);
 }
@@ -817,7 +1293,10 @@ class VideoSplitPanel {
   togglePlay() {
     if (!this.videoEl.src) return this.flash("先选择视频");
     if (this.videoEl.paused) {
-      this.videoEl.play().catch((err) => this.flash("播放失败：" + err));
+      this.videoEl.play().catch((err) => {
+        if (err && err.name === "AbortError") return; // 被 pause/切源打断，不算失败
+        this.flash("播放失败：" + err);
+      });
     } else {
       this.videoEl.pause();
     }
@@ -1026,30 +1505,40 @@ class VideoSplitPanel {
     const w = this.cssW || 1;
     const h = this.cssH || 1;
     const ctx = this.ctx;
+    const MONOF = 'ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace';
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = "#12161d";
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, "#0d1422");
+    bg.addColorStop(0.55, "#0a0f1a");
+    bg.addColorStop(1, "#070a11");
+    ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
 
     if (!this.duration) {
-      ctx.fillStyle = "#6f86a6";
-      ctx.font = "12px ui-monospace, Consolas, monospace";
-      ctx.fillText(this.isMulti() ? "导入分段视频后，这里按片段顺序排开" : "选择视频后在这里拖切点", 10, h / 2);
+      ctx.fillStyle = "#687895";
+      ctx.font = `500 11px ${MONOF}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(this.isMulti() ? "导入分段视频后，这里按片段顺序排开" : "选择视频后在这里拖切点", w / 2, h / 2);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
       return;
     }
 
     const r = this.range();
     // 选区外压暗
-    ctx.fillStyle = "rgba(0,0,0,0.42)";
+    ctx.fillStyle = "rgba(4,6,11,0.55)";
     if (r.start > 0) ctx.fillRect(0, 0, this.xOf(r.start), h);
     if (r.end < this.duration) ctx.fillRect(this.xOf(r.end), 0, w - this.xOf(r.end), h);
 
     // 刻度
     const step = this.duration <= 20 ? 1 : this.duration <= 60 ? 5 : Math.ceil(this.duration / 12);
-    ctx.font = "10px ui-monospace, Consolas, monospace";
-    ctx.fillStyle = "#5e718c";
+    ctx.font = `500 9.5px ${MONOF}`;
     for (let t = 0; t <= this.duration + 1e-6; t += step) {
       const x = this.xOf(t);
+      ctx.fillStyle = "rgba(148, 170, 220, 0.22)";
       ctx.fillRect(x, h - 14, 1, 6);
+      ctx.fillStyle = "#5f6f8b";
       ctx.fillText(fmt(t), x + 3, h - 5);
     }
 
@@ -1061,14 +1550,27 @@ class VideoSplitPanel {
       const x2 = this.xOf(span.t1);
       const active = i === this.active;
       const dur = Math.max(0, Number(seg.end) - Number(seg.start));
-      ctx.fillStyle = active ? "rgba(201,139,61,0.28)" : "rgba(84,126,190,0.22)";
-      ctx.fillRect(x1 + 1, 8, Math.max(1, x2 - x1 - 2), h - 36);
-      ctx.strokeStyle = active ? "#c98b3d" : "#547ebe";
+      const bw = Math.max(1, x2 - x1 - 2);
+      const bh = Math.max(1, h - 36);
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x1 + 1, 8, bw, bh, 5);
+      else ctx.rect(x1 + 1, 8, bw, bh);
+      ctx.fillStyle = active ? "rgba(240,180,92,0.18)" : "rgba(110,168,255,0.12)";
+      ctx.fill();
+      ctx.strokeStyle = active ? "#f0b45c" : "rgba(110,168,255,0.55)";
       ctx.lineWidth = 1;
-      ctx.strokeRect(x1 + 1.5, 8.5, Math.max(1, x2 - x1 - 3), h - 37);
+      ctx.stroke();
+      if (active) {
+        // 选中段顶部一条暖色亮条
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(x1 + 1, 8, bw, 2.5, 1.5);
+        else ctx.rect(x1 + 1, 8, bw, 2.5);
+        ctx.fillStyle = "#f0b45c";
+        ctx.fill();
+      }
       if (x2 - x1 > 54) {
-        ctx.fillStyle = active ? "#f0c58a" : "#a9c4ea";
-        ctx.font = "11px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = active ? "#ffd9a3" : "#b9cdf2";
+        ctx.font = `600 10.5px ${MONOF}`;
         const label = this.isMulti() && seg.name
           ? `#${i + 1} ${this.shortName(seg.name)} ${dur.toFixed(1)}s`
           : `#${i + 1} ${dur.toFixed(1)}s`;
@@ -1082,40 +1584,42 @@ class VideoSplitPanel {
     bounds.forEach((t, i) => {
       const x = this.xOf(t);
       const hot = draggable && (i === this.hoverB || (this.drag && this.drag.b === i));
-      ctx.strokeStyle = hot ? "#ffd28a" : "#d7e3f7";
+      ctx.strokeStyle = hot ? "#ffd28a" : "rgba(226, 235, 250, 0.78)";
       ctx.lineWidth = hot ? 2 : 1;
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, h - 18);
       ctx.stroke();
       if (draggable) {
-        ctx.fillStyle = hot ? "#ffd28a" : "#d7e3f7";
-        ctx.fillRect(x - 2, 0, 4, 9);
+        ctx.fillStyle = hot ? "#ffd28a" : "rgba(226, 235, 250, 0.88)";
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(x - 2, 0, 4, 10, 2);
+        else ctx.rect(x - 2, 0, 4, 10);
+        ctx.fill();
       }
     });
 
     // 光标
     if (this.cursor >= 0) {
       const x = this.xOf(this.cursor);
-      ctx.strokeStyle = "rgba(255,255,255,0.45)";
+      ctx.strokeStyle = "rgba(143, 180, 255, 0.8)";
+      ctx.lineWidth = 1;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, h);
+      ctx.moveTo(x + 0.5, 0);
+      ctx.lineTo(x + 0.5, h);
       ctx.stroke();
       ctx.setLineDash([]);
     }
 
-    // 播放头
+    // 播放头（薄荷绿 + 光晕，和音频面板同一套）
     const cur = this.playheadTime();
     if (cur > 0) {
       const x = this.xOf(cur);
-      ctx.strokeStyle = "#ff5f56";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, h);
-      ctx.stroke();
+      ctx.fillStyle = "rgba(61, 220, 151, 0.16)";
+      ctx.fillRect(x - 3, 0, 6, h);
+      ctx.fillStyle = "#3ddc97";
+      ctx.fillRect(x - 1, 0, 2, h);
     }
   }
 
@@ -1846,9 +2350,11 @@ class VideoSplitPanel {
       const tag = this.isMulti() && seg.name ? ` · ${this.shortName(seg.name)}` : "";
       t.textContent = `#${i + 1}${tag}  ${fmt(seg.start)} – ${fmt(seg.end)}  (${dur.toFixed(2)}s)`;
       const btnRef = document.createElement("button");
+      btnRef.className = "dk-vs-refbtn" + (this.refOpen === i ? " on" : "");
       btnRef.textContent = `参考图 ${(seg.images || []).length}/6`;
       btnRef.title = "这一段单独用一组参考图；留空就用全局";
       const btnDel = document.createElement("button");
+      btnDel.className = "dk-vs-delbtn";
       btnDel.textContent = "删除";
       head.append(t, btnRef, btnDel);
 
@@ -1918,7 +2424,7 @@ class VideoSplitPanel {
     const gapX = 8;
     const gapY = 8;
     const MAX_CELL_W = 210;
-    const MAX_CELL_H = 140;
+    const MAX_CELL_H = 156;
     const availW = W - rightPad - pad * 2 - gapX * (cols - 1);
     const cellW = Math.max(60, Math.min(MAX_CELL_W, availW / cols));
     const headH = 34;
@@ -1978,25 +2484,64 @@ class VideoSplitPanel {
   drawRefsPanel(ctx) {
     const g = this.refGeometry();
     if (!g) return;
+    const SANS = '"Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif';
+    const MONO = 'ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace';
+    const rr = (x, y, w, h, r) => {
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+      else ctx.rect(x, y, w, h);
+    };
 
     ctx.save();
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
 
-    ctx.fillStyle = "rgba(160,190,235,0.95)";
-    ctx.font = "bold 11px ui-monospace, Consolas, monospace";
-    ctx.fillText("全局参考图", g.pad, g.top - 8);
+    // 标题行：暖色渐变方块 + 标题 + 计数胶囊
+    const ty = g.top - 8;
+    const dg = ctx.createLinearGradient(g.pad, ty - 9, g.pad + 8, ty - 1);
+    dg.addColorStop(0, "#f0b45c");
+    dg.addColorStop(1, "#ff86a8");
+    ctx.fillStyle = dg;
+    rr(g.pad, ty - 9, 8, 8, 3);
+    ctx.fill();
+
+    const titleX = g.pad + 13;
+    ctx.fillStyle = "#dbe4f6";
+    ctx.font = `bold 11px ${SANS}`;
+    ctx.fillText("全局参考图", titleX, ty);
     const tw = ctx.measureText("全局参考图").width;
-    ctx.fillStyle = "rgba(120,140,175,0.9)";
-    ctx.font = "10px ui-monospace, Consolas, monospace";
-    ctx.fillText(`${this.globalRefs.length}/${MAX_REFS}`, g.pad + tw + 8, g.top - 8);
+
+    const cntTxt = `${this.globalRefs.length}/${MAX_REFS}`;
+    ctx.font = `600 9.5px ${MONO}`;
+    const cw = ctx.measureText(cntTxt).width + 12;
+    const cx = titleX + tw + 7;
+    ctx.fillStyle = "rgba(255,255,255,0.055)";
+    rr(cx, ty - 11, cw, 15, 7.5);
+    ctx.fill();
+    ctx.fillStyle = "#9fb2d2";
+    ctx.textBaseline = "middle";
+    ctx.fillText(cntTxt, cx + 6, ty - 3);
+    ctx.textBaseline = "alphabetic";
 
     const sr = this.refShortRect();
     if (sr) {
-      ctx.fillStyle = "rgba(120,140,175,0.9)";
-      ctx.textAlign = "right";
-      ctx.fillText(`短边 ${this.refShort} px`, sr.x + sr.w, g.top - 8);
+      const txt = `短边 ${this.refShort} px`;
+      ctx.font = `600 9.5px ${MONO}`;
+      const pw = ctx.measureText(txt).width + 18;
+      const px = sr.x + sr.w - pw;
+      const py = g.top - 23;
+      ctx.fillStyle = "rgba(240,180,92,0.10)";
+      rr(px, py, pw, 18, 9);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(240,180,92,0.30)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = "#ffd9a3";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(txt, px + pw / 2, py + 9.5);
       ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
     }
 
     for (let i = 0; i < MAX_REFS; i += 1) {
@@ -2004,15 +2549,13 @@ class VideoSplitPanel {
       if (!r || r.y + r.h > g.bottom - 4) break;
       const path = this.globalRefs[i];
 
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(r.x, r.y, r.w, r.h, 6);
-      else ctx.rect(r.x, r.y, r.w, r.h);
+      rr(r.x, r.y, r.w, r.h, 8);
 
       if (path) {
         const rec = this.refImage(path);
         ctx.save();
         ctx.clip();
-        ctx.fillStyle = "rgba(30,36,48,1)";
+        ctx.fillStyle = "#0b0f18";
         ctx.fillRect(r.x, r.y, r.w, r.h);
         if (rec.ready && rec.img.naturalWidth) {
           const ir = rec.img.naturalWidth / rec.img.naturalHeight;
@@ -2029,56 +2572,58 @@ class VideoSplitPanel {
             r.x, r.y, r.w, r.h,
           );
         }
+        ctx.fillStyle = "rgba(6,9,15,0.10)";
+        ctx.fillRect(r.x, r.y, r.w, r.h);
         ctx.restore();
 
-        ctx.fillStyle = "rgba(0,0,0,0.55)";
-        ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(r.x + 5, r.y + 5, 20, 16, 4);
-        else ctx.rect(r.x + 5, r.y + 5, 20, 16);
+        rr(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, 8);
+        ctx.strokeStyle = "rgba(148,170,220,0.34)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = "rgba(6,9,15,0.74)";
+        rr(r.x + 5, r.y + 5, 20, 16, 5);
         ctx.fill();
-        ctx.fillStyle = "rgba(220,235,255,0.95)";
-        ctx.font = "10px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = "#e3edff";
+        ctx.font = `600 10px ${MONO}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(String(i + 1), r.x + 15, r.y + 13);
+        ctx.fillText(String(i + 1), r.x + 15, r.y + 13.5);
 
-        ctx.fillStyle = "rgba(0,0,0,0.55)";
-        ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(r.x + r.w - 22, r.y + 5, 17, 17, 4);
-        else ctx.rect(r.x + r.w - 22, r.y + 5, 17, 17);
+        ctx.fillStyle = "rgba(6,9,15,0.74)";
+        rr(r.x + r.w - 22, r.y + 5, 17, 17, 5);
         ctx.fill();
-        ctx.fillStyle = "rgba(255,190,190,0.95)";
-        ctx.font = "bold 12px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = "#ff9cad";
+        ctx.font = `600 12px ${MONO}`;
         ctx.fillText("×", r.x + r.w - 13.5, r.y + 14);
 
         ctx.textAlign = "left";
         ctx.textBaseline = "alphabetic";
       } else {
-        ctx.fillStyle = "rgba(90,130,220,0.10)";
+        ctx.fillStyle = "rgba(110,168,255,0.055)";
         ctx.fill();
-        ctx.strokeStyle = "rgba(120,150,210,0.45)";
+        ctx.strokeStyle = "rgba(148,170,220,0.30)";
         ctx.lineWidth = 1;
         ctx.setLineDash([5, 4]);
         ctx.stroke();
         ctx.setLineDash([]);
 
-        ctx.fillStyle = "rgba(140,168,210,0.75)";
+        ctx.fillStyle = "#7f95bb";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.font = "14px ui-monospace, Consolas, monospace";
-        ctx.fillText("＋", r.x + r.w / 2, r.y + r.h / 2 - 8);
-        ctx.font = "10px ui-monospace, Consolas, monospace";
-        ctx.fillText(`图${i + 1}`, r.x + r.w / 2, r.y + r.h / 2 + 12);
+        ctx.font = `300 15px ${MONO}`;
+        ctx.fillText("＋", r.x + r.w / 2, r.y + r.h / 2 - 7);
+        ctx.fillStyle = "#6c7f9f";
+        ctx.font = `500 9.5px ${MONO}`;
+        ctx.fillText(`图${i + 1}`, r.x + r.w / 2, r.y + r.h / 2 + 11);
         ctx.textAlign = "left";
         ctx.textBaseline = "alphabetic";
       }
 
       if (this._canvasDrag?.moved && this._canvasDrag.target === i) {
-        ctx.strokeStyle = "rgba(91,157,255,0.95)";
+        ctx.strokeStyle = "rgba(110,168,255,0.95)";
         ctx.lineWidth = 2;
-        ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 6);
-        else ctx.rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+        rr(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 8);
         ctx.stroke();
       }
     }
@@ -2319,8 +2864,16 @@ class VideoSplitPanel {
           else this.pickSegmentRefAt(segIndex, i);
         });
       } else {
-        slot.textContent = scope === "global" ? `+\n图${i + 1}` : "+";
-        slot.style.whiteSpace = "pre-line";
+        const plus = document.createElement("span");
+        plus.className = "dk-vs-slot-plus";
+        plus.textContent = "＋";
+        slot.appendChild(plus);
+        if (scope === "global") {
+          const tag = document.createElement("span");
+          tag.className = "dk-vs-slot-tag";
+          tag.textContent = `图${i + 1}`;
+          slot.appendChild(tag);
+        }
         slot.addEventListener("click", (e) => {
           e.stopPropagation();
           this.pickRefs(scope, segIndex);
@@ -2478,7 +3031,7 @@ class VideoSplitPanel {
     if (this.jumpInput && document.activeElement !== this.jumpInput) {
       this.jumpInput.value = String(idx || 1);
     }
-    if (this.dotEl) this.dotEl.style.background = autoOn ? "#3fd39a" : "#5b8dff";
+    if (this.dotEl) this.dotEl.style.background = autoOn ? "#3ddc97" : "#6ea8ff";
   }
 
   /** 自动连续排队前比对：界面还是不是刚跑的那一套（视频名|段数）。 */
@@ -2639,6 +3192,12 @@ if (app && api) {
 
         node.dkVideo = new VideoSplitPanel(node, mount);
         node.dkVideo.bindNodeCanvas();
+        // 节点本体 + 原生参数控件统一成与面板一致的深蓝玻璃皮肤（只改绘制，不动交互与取值）
+        skinGlassNode(node, {
+          accent: "#f0b45c",
+          accent2: "#ff86a8",
+          placeholders: { "视频路径": "未选择视频（可点面板「选择视频」）" },
+        });
         ensureOutputs(node, nodeData);
         syncContinuationWidgets(node);
 

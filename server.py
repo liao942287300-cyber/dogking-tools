@@ -33,12 +33,15 @@ FILTER_PROMPT = (
 TITLE_PROMPT = "选择提示词文件（txt / csv）"
 
 FILTER_AUDIO = (
-    "音频文件\0*.wav;*.mp3;*.flac;*.ogg;*.m4a;*.aac\0"
+    "音频 / 视频文件\0*.wav;*.mp3;*.flac;*.ogg;*.m4a;*.aac;*.opus;*.wma;"
+    "*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v;*.flv;*.wmv;*.mpg;*.mpeg;*.ts\0"
+    "音频文件\0*.wav;*.mp3;*.flac;*.ogg;*.m4a;*.aac;*.opus;*.wma\0"
+    "视频文件\0*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v;*.flv;*.wmv;*.mpg;*.mpeg;*.ts\0"
     "WAV (*.wav)\0*.wav\0"
     "MP3 (*.mp3)\0*.mp3\0"
     "所有文件 (*.*)\0*.*\0\0"
 )
-TITLE_AUDIO = "选择音频文件（wav / mp3 / flac / ogg / m4a）"
+TITLE_AUDIO = "选择音频或视频（视频会自动取里面的音轨）"
 
 FILTER_IMAGE = (
     "图片文件\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff\0"
@@ -452,8 +455,9 @@ async def select_folder(request):
 
 async def select_audio(request):
     """
-    弹系统原生文件选择框（只列音频），返回选中的路径。
+    弹系统原生文件选择框（音频 + 视频），返回选中的路径。
 
+    视频也可以选：后续波形 / 切片走 load_waveform 的 PyAV 分支自动抽音轨。
     和 select_file 只有过滤器不同 —— 共用 _dialog_busy，
     所以同时点「选提示词」和「选音频」也只会弹一个框。
     """
@@ -965,29 +969,48 @@ async def audio_peaks(request):
 
 async def audio_file(request):
     """
-    把本机音频文件当 HTTP 资源吐出去（面板试听用）。
+    把本机音频/视频文件当 HTTP 资源吐出去（面板试听用）。
 
     query: path=<绝对路径 或 input 目录下的相对路径>
     返回: 二进制（aiohttp 的 FileResponse 自带 Range 支持，拖进度条才正常）
+
+    视频文件不会直接把原文件吐给 <audio>（mkv / avi / 部分 mov 浏览器根本播不了），
+    而是先用 PyAV 解出音轨、缓存成 WAV 再返回 —— 和画波形用的是同一份解码结果，
+    时间轴完全一致。
 
     为什么必须代理：面板里的 <audio> 拿不到本地文件路径，
     `file://` 在浏览器里也被拦；上传到 input 的可以用 /view，
     但从系统选择框选的是任意位置的绝对路径，只能由后端读出来转发。
 
-    安全：只放行音频扩展名。这个接口只服务本机用户，但限制一下能少一堆误用
+    安全：只放行音频/视频扩展名。这个接口只服务本机用户，但限制一下能少一堆误用
     （比如手滑把 .bat 的路径传进来）。
     """
     path = request.query.get("path", "")
 
-    from .audio_split import AUDIO_EXTENSIONS, resolve_audio_path
+    from .audio_split import (
+        AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, ensure_audio_preview, resolve_audio_path,
+    )
 
     resolved = resolve_audio_path(path)
     if not resolved:
-        return web.json_response({"ok": False, "error": "找不到音频文件：%s" % (path or "(空)")}, status=404)
+        return web.json_response(
+            {"ok": False, "error": "找不到音频/视频文件：%s" % (path or "(空)")}, status=404
+        )
 
     ext = os.path.splitext(resolved)[1].lower()
-    if ext not in AUDIO_EXTENSIONS:
-        return web.json_response({"ok": False, "error": "只允许音频文件：%s" % ext}, status=403)
+    is_video = ext in VIDEO_EXTENSIONS
+    if ext not in AUDIO_EXTENSIONS and not is_video:
+        return web.json_response({"ok": False, "error": "只允许音频/视频文件：%s" % ext}, status=403)
+
+    if is_video:
+        # 抽音轨可能要解码整条视频 → 放线程池，别卡住事件循环
+        loop = asyncio.get_running_loop()
+        try:
+            resolved = await loop.run_in_executor(None, ensure_audio_preview, resolved)
+        except Exception as e:  # noqa: BLE001
+            return web.json_response(
+                {"ok": False, "error": "抽不出视频里的音轨：%s" % e}, status=422
+            )
 
     # FileResponse 会自己处理 Range / ETag / Content-Length
     return web.FileResponse(resolved)
@@ -1074,6 +1097,49 @@ async def image_file(request):
     return web.FileResponse(resolved)
 
 
+async def image_info(request):
+    """
+    读参考图的原始宽高，给「H3 全能参考聚合」面板显示「原图 → 缩后尺寸」用。
+
+    body: {"path": "D:/a.png"}
+    返回: {"ok": true, "width": 1200, "height": 800, "name": "a.png", "path": 解析后的绝对路径}
+          失败 {"ok": false, "error": "..."}
+
+    为什么不让浏览器读 naturalWidth：面板缩略图走的是 192px 的 thumb，
+    拿不到原图尺寸；直接下原图又可能是 20MB 的相机原图，9 个槽位会把面板拖卡。
+    """
+    body = await _read_json_body(request)
+    path = str(body.get("path") or "")
+
+    def _work():
+        from .audio_split import IMAGE_EXTENSIONS, resolve_image_path
+
+        resolved = resolve_image_path(path)
+        if not resolved:
+            return {"ok": False, "error": "找不到图片：%s" % (path or "(空)")}
+        ext = os.path.splitext(resolved)[1].lower()
+        if ext not in IMAGE_EXTENSIONS:
+            return {"ok": False, "error": "不是图片文件：%s" % (ext or "无扩展名")}
+        try:
+            from PIL import Image
+
+            with Image.open(resolved) as img:
+                width, height = img.size
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": "读不出来：%s" % e}
+        return {
+            "ok": True,
+            "width": int(width),
+            "height": int(height),
+            "name": os.path.basename(resolved),
+            "path": resolved,
+        }
+
+    loop = asyncio.get_running_loop()
+    payload = await loop.run_in_executor(None, _work)
+    return web.json_response(payload)
+
+
 async def list_images(request):
     """
     返回文件夹里的图片数量和前几个文件名，前端用来显示「共 N 张」。
@@ -1109,6 +1175,12 @@ async def count(request):
 
     from .nodes import count_lines
     return web.json_response(count_lines(path))
+
+
+async def resolution_presets(request):
+    """音频分段节点快速分辨率选择器的数据：比例 → 二采MP挡位 → 一采/二采尺寸。"""
+    from .resolution_presets import table_payload
+    return web.json_response(table_payload())
 
 
 async def reset(request):
@@ -1450,10 +1522,13 @@ def register_routes():
     _ROUTES.post("/dogking-tools/select_images")(select_images)
     _ROUTES.post("/dogking-tools/import_refs")(import_refs)
     _ROUTES.get("/dogking-tools/image_file")(image_file)
+    # H3 全能参考聚合面板用：读参考图原始宽高（不下载原图）
+    _ROUTES.post("/dogking-tools/image_info")(image_info)
     # 分段提示词文件：读文件 + 按片段名匹配提示词/参考图
     _ROUTES.post("/dogking-tools/import_prompt_file")(import_prompt_file)
     _ROUTES.post("/dogking-tools/count")(count)
     _ROUTES.post("/dogking-tools/list_images")(list_images)
+    _ROUTES.get("/dogking-tools/resolution_presets")(resolution_presets)
     _ROUTES.post("/dogking-tools/reset")(reset)
     _ROUTES.post("/dogking-tools/pv_categories")(pv_categories)
     # v2 面板数据接口（4 条）。pv_thumb 是 GET —— 前端要能直接当 <img src> 用

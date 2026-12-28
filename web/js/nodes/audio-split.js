@@ -32,13 +32,15 @@
  * 音频路径存在 `文件路径` widget 里 —— 它保持可见，用户能一眼看到用的哪个文件。
  */
 
+import { skinGlassNode } from "../lib/glass-node.js";
+
 const comfyAPI = window.comfyAPI || {};
 const app = comfyAPI.app?.app;
 const api = comfyAPI.api?.api;
 
 const NODE_NAME = "DogkingAudioSplit";
 /** 面板高度。给全局参考图 + 波形 150 + 工具栏 + 段清单滚动区留够空间 */
-const PANEL_HEIGHT = 538;   // 多了一行全局提示词输入；参考图已挪到节点顶部空白区
+const PANEL_HEIGHT = 850;   // 全局提示词≥5行 + 波形 + 段清单（展开本段参考图时也能完整露出）
 /** 顺序模式执行完，后端发这个事件让前端自动排下一段 */
 const EVENT_NEXT = "dogking-tools.audio.next";
 /** 最小段长（秒）。比这更短的段切出来是噪音，拖到头就当合并 */
@@ -57,6 +59,137 @@ const WAVE_H = 150;
  */
 const MAX_REFS = 6;
 
+/** 快速分辨率选择器：先选比例，再选放大倍率（2× / 1.5×），最后选二采 MP 挡位 */
+const DEFAULT_RATIO = "16:9";
+const DEFAULT_SCALE = "2×";
+const DEFAULT_TIER = "2.359M · 2048×1152";
+const RES_PRESET_URL = "/dogking-tools/resolution_presets";
+let RES_PRESET_DATA = null;
+let RES_PRESET_PROMISE = null;
+
+function loadResolutionPresets() {
+  if (RES_PRESET_DATA) return Promise.resolve(RES_PRESET_DATA);
+  if (RES_PRESET_PROMISE) return RES_PRESET_PROMISE;
+  RES_PRESET_PROMISE = api.fetchApi(RES_PRESET_URL)
+    .then((res) => res.ok ? res.json() : Promise.reject(new Error("HTTP " + res.status)))
+    .then((data) => {
+      RES_PRESET_DATA = data;
+      return data;
+    })
+    .catch((err) => {
+      RES_PRESET_PROMISE = null;
+      console.warn("[dogking-tools] 分辨率搭配表加载失败", err);
+      return null;
+    });
+  return RES_PRESET_PROMISE;
+}
+
+function findWidget(node, name) {
+  return (node?.widgets || []).find((w) => w && w.name === name) || null;
+}
+
+function setWidgetValue(node, name, value) {
+  const w = findWidget(node, name);
+  if (!w) return;
+  w.value = value;
+}
+
+function setComboOptions(node, widget, values, preferred) {
+  if (!widget || !Array.isArray(values) || !values.length) return;
+  widget.options = widget.options || {};
+  widget.options.values = values.slice();
+  const old = widget.value;
+  if (values.includes(preferred)) widget.value = preferred;
+  else if (values.includes(old)) widget.value = old;
+  else widget.value = values[0];
+  node.setDirtyCanvas?.(true, true);
+}
+
+function syncResolutionTierOptions(node, preferred) {
+  const ratioW = findWidget(node, "比例");
+  const scaleW = findWidget(node, "放大倍率");
+  const tierW = findWidget(node, "二采MP挡位");
+  if (!ratioW || !tierW || !RES_PRESET_DATA) return;
+  const ratio = String(ratioW.value || DEFAULT_RATIO);
+  const scale = String(scaleW?.value || DEFAULT_SCALE);
+  const scaleTable = RES_PRESET_DATA.by_scale?.[scale] || {};
+  const labels = scaleTable[ratio] || [];
+  if (!labels.length) return;
+  setComboOptions(node, tierW, labels, preferred);
+}
+
+/**
+ * 旧工作流 widgets_values 迁移：
+ *   旧版 8 项：...续接帧数, 参考图数据
+ *   中间版 10 项：...续接帧数, 比例, 二采MP挡位, 参考图数据
+ *   当前 11 项：...续接帧数, 比例, 放大倍率, 二采MP挡位, 参考图数据
+ */
+const LEGACY_WIDGET_ORDER = [
+  "分段数据", "全局提示词", "输出模式", "当前段",
+  "自动连续", "文件路径", "续接帧数", "参考图数据",
+];
+
+function isLegacyWidgetValues(info) {
+  const arr = info?.widgets_values;
+  return Array.isArray(arr) && arr.length < 11;
+}
+
+function restoreLegacyWidgetValues(node, arr) {
+  if (!Array.isArray(arr)) return;
+  for (let i = 0; i < 7 && i < arr.length; i++) {
+    setWidgetValue(node, LEGACY_WIDGET_ORDER[i], arr[i]);
+  }
+  if (arr.length >= 10) {
+    // 中间版：第 7 位比例，第 8 位二采MP挡位，第 9 位参考图数据
+    setWidgetValue(node, "比例", arr[7]);
+    setWidgetValue(node, "放大倍率", DEFAULT_SCALE);
+    setWidgetValue(node, "二采MP挡位", arr[8]);
+    setWidgetValue(node, "参考图数据", arr[9]);
+    return;
+  }
+  setWidgetValue(node, "比例", DEFAULT_RATIO);
+  setWidgetValue(node, "放大倍率", DEFAULT_SCALE);
+  setWidgetValue(node, "二采MP挡位", DEFAULT_TIER);
+  if (arr.length > 7) setWidgetValue(node, "参考图数据", arr[7]);
+}
+
+function isLegacyOutputs(info) {
+  const outs = info?.outputs;
+  return Array.isArray(outs) && outs.length === 12 + MAX_REFS
+    && String(outs[12]?.type || "").toUpperCase() === "IMAGE";
+}
+
+/** 旧工作流 IMAGE 连线原来接在 12~17（图1~图6），新布局图片口在 17~22，整体 +5。 */
+function migrateLegacyImageLinks(node) {
+  if (!node || node.__dkLegacyLinkMigrated) return;
+  const graph = node.graph;
+  if (!graph) return;
+  node.__dkLegacyLinkMigrated = true;
+  const raw = graph.links;
+  if (!raw) return;
+  const links = typeof raw.values === "function" ? [...raw.values()] : Object.values(raw);
+  let moved = 0;
+  for (const link of links) {
+    if (!link || String(link.origin_id) !== String(node.id)) continue;
+    const oldSlot = Number(link.origin_slot);
+    if (!Number.isFinite(oldSlot) || oldSlot < 12 || oldSlot > 17) continue;
+    const targetId = link.target_id;
+    const target = graph.getNodeById?.(targetId) || graph._nodes_by_id?.[targetId]
+      || (graph._nodes || []).find((n) => String(n.id) === String(targetId));
+    if (!target) continue;
+    const targetSlot = Number(link.target_slot);
+    const newSlot = oldSlot + 5;
+    try {
+      target.disconnectInput?.(targetSlot);
+      target.connect?.(targetSlot, node, newSlot);
+      moved++;
+    } catch (err) {
+      console.warn("[dogking-tools] 旧图片连线迁移失败", err);
+    }
+  }
+  if (moved) node.setDirtyCanvas?.(true, true);
+}
+
 /* 存活面板登记：点「运行」排队前要把还没落盘的提示词全部 flush 进 widget
    （排队走的是 widget 快照，输入框里没失焦的字会丢） */
 const LIVE_PANELS = new Set();
@@ -73,49 +206,100 @@ function injectStyles() {
   const style = document.createElement("style");
   style.id = "dk-as-style";
   style.textContent = `
+.dk-as, .dk-as * { box-sizing: border-box; }
 .dk-as {
-  box-sizing: border-box;
+  --as-line: rgba(148, 170, 220, 0.15);
+  --as-line2: rgba(148, 170, 220, 0.3);
+  --as-txt: #e7edf9;
+  --as-dim: #94a3c0;
+  --as-faint: #64738f;
+  --as-accent: #6ea8ff;
+  --as-mint: #3ddc97;
+  --as-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+  position: relative;
   width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
+  gap: 8px;
+  padding: 10px 12px 8px;
   overflow: hidden;
-  border: 1px solid rgba(120, 150, 210, 0.28);
-  border-radius: 8px;
-  background: #1b1f27;
-  color: #cfd8ea;
-  font: 12px/1.4 ui-monospace, Consolas, monospace;
+  border: 1px solid rgba(110, 150, 230, 0.22);
+  border-radius: 12px;
+  background:
+    radial-gradient(130% 70% at 0% 0%, rgba(80, 120, 255, 0.14), transparent 55%),
+    radial-gradient(120% 60% at 100% 0%, rgba(160, 110, 255, 0.12), transparent 55%),
+    linear-gradient(180deg, #141a27 0%, #0e121b 100%);
+  color: var(--as-txt);
+  font: 12px/1.35 "Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
   user-select: none;
+  -webkit-font-smoothing: antialiased;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 10px 30px -18px rgba(0, 0, 0, 0.8);
 }
-/* 全局提示词：原生多行 widget 藏掉之后，值从这里编辑 */
+.dk-as::before {
+  content: "";
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(110, 168, 255, 0.8), rgba(167, 139, 250, 0.8), transparent);
+}
+/* 全局提示词：原生多行 widget 藏掉之后，值从这里编辑（卡片） */
 .dk-as-global {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 6px;
+  padding: 8px 10px 10px;
+  border-radius: 11px;
+  border: 1px solid var(--as-line);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.018));
 }
 .dk-as-global-lbl {
-  color: #8fb4ff;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #dbe4f6;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.dk-as-global-lbl::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 3px;
+  background: linear-gradient(135deg, #3ddc97, #5fd4e8);
 }
 .dk-as .dk-as-global-input {
-  box-sizing: border-box;
+  display: block;
   width: 100%;
-  min-height: 34px;
+  /* 至少 5 行可见（按当前字号/行高算）——用户要求提示词至少显示 5 行 */
+  min-height: calc(5 * 1.45em + 16px);
   resize: vertical;
-  padding: 5px 6px;
-  border: 1px solid rgba(120, 150, 210, 0.35);
-  border-radius: 5px;
-  background: #151a22;
-  color: #d6e0f2;
-  font: 12px/1.45 ui-monospace, Consolas, monospace;
+  padding: 7px 9px;
+  border: 1px solid rgba(148, 170, 220, 0.2);
+  border-radius: 9px;
+  background: #0a0e16;
+  color: #dce7fb;
+  font: 13px/1.45 var(--as-mono);
   outline: none;
+  user-select: text;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
+.dk-as .dk-as-global-input::placeholder { color: #4d5b75; }
 .dk-as .dk-as-global-input:focus {
-  border-color: rgba(120, 170, 255, 0.75);
+  border-color: rgba(110, 168, 255, 0.7);
+  box-shadow: 0 0 0 2px rgba(110, 168, 255, 0.16);
+}
+.dk-as .dk-as-global-input::-webkit-scrollbar { width: 8px; }
+.dk-as .dk-as-global-input::-webkit-scrollbar-thumb {
+  background: rgba(148, 170, 220, 0.25);
+  border-radius: 4px;
+  border: 2px solid #0a0e16;
 }
 .dk-as-bar, .dk-as-exec {
   flex: 0 0 auto;
@@ -124,24 +308,75 @@ function injectStyles() {
   gap: 8px;
   /* 面板被拖窄时换行，而不是把按钮挤成「选/择/音/频」竖排 */
   flex-wrap: wrap;
-  row-gap: 4px;
-  padding: 3px 6px;
-  border-radius: 6px;
-  background: rgba(90, 130, 220, 0.10);
-  border: 1px solid rgba(120, 150, 210, 0.22);
+  row-gap: 5px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--as-line);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
+}
+.dk-as-exec {
+  border-color: rgba(110, 168, 255, 0.24);
+  background: linear-gradient(180deg, rgba(110, 168, 255, 0.11), rgba(110, 168, 255, 0.035));
 }
 /* 按钮文字永远单行：这是「竖排」的唯一根因（flex 允许收缩 + 可换行） */
 .dk-as button {
   flex: 0 0 auto;
   white-space: nowrap;
+  appearance: none;
+  -webkit-appearance: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.035);
+  color: #c3d0e8;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 22px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.dk-as button:hover {
+  background: rgba(255, 255, 255, 0.085);
+  border-color: rgba(148, 170, 220, 0.32);
+  color: #eef4ff;
+}
+.dk-as button:active {
+  background: rgba(110, 168, 255, 0.22);
+  border-color: rgba(110, 168, 255, 0.5);
+}
+.dk-as button:disabled { opacity: 0.4; cursor: default; }
+/* 主按钮：选音频 */
+.dk-as-bar button:first-child {
+  color: #f4f8ff;
+  font-weight: 600;
+  border-color: rgba(110, 168, 255, 0.55);
+  background: linear-gradient(135deg, rgba(110, 168, 255, 0.32), rgba(167, 139, 250, 0.22));
+  box-shadow: 0 4px 14px -8px rgba(110, 168, 255, 0.7);
+}
+.dk-as-bar button:first-child:hover {
+  border-color: rgba(140, 188, 255, 0.8);
+  background: linear-gradient(135deg, rgba(110, 168, 255, 0.44), rgba(167, 139, 250, 0.32));
+}
+/* 试听：薄荷绿 */
+.dk-as-bar button:last-child {
+  color: #a9f3d4;
+  border-color: rgba(61, 220, 151, 0.35);
+  background: rgba(61, 220, 151, 0.1);
+}
+.dk-as-bar button:last-child:hover {
+  color: #d9fff0;
+  border-color: rgba(61, 220, 151, 0.6);
+  background: rgba(61, 220, 151, 0.18);
 }
 .dk-as-exec-dot {
   flex: 0 0 auto;
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #3fd39a;
-  box-shadow: 0 0 6px rgba(63, 211, 154, 0.7);
+  background: var(--as-mint);
+  box-shadow: 0 0 0 3px rgba(61, 220, 151, 0.12), 0 0 8px rgba(61, 220, 151, 0.55);
 }
 .dk-as-exec-text {
   /* 下限要够放下「顺序 · 第 1 / 8 段 · 15.00s」整句（约 175px）：
@@ -151,41 +386,58 @@ function injectStyles() {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: #e2ecff;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: 0.2px;
+  color: #f1f6ff;
+  font: 600 13.5px/1.35 var(--as-mono);
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
 }
-.dk-as-reset {
+.dk-as .dk-as-reset {
   flex: 0 0 auto;
-  font-size: 12px !important;
-  padding: 2px 8px !important;
+  height: 22px;
+  line-height: 20px;
+  font-size: 10.5px;
+  padding: 0 8px;
 }
-.dk-as-jump {
+.dk-as .dk-as-jump {
   flex: 0 0 auto;
   width: 44px;
-  padding: 2px 4px !important;
-  border: 1px solid rgba(140, 170, 255, 0.35);
-  border-radius: 5px;
-  background: rgba(16, 22, 34, 0.9);
-  color: #e2ecff;
-  font: inherit;
-  font-size: 12px !important;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid rgba(148, 170, 220, 0.2);
+  border-radius: 6px;
+  background: #0a0e16;
+  color: #eef3ff;
+  font: 600 11.5px var(--as-mono);
   text-align: center;
+  outline: none;
+  appearance: textfield;
+  -webkit-appearance: textfield;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
+.dk-as .dk-as-jump:focus {
+  border-color: rgba(110, 168, 255, 0.75);
+  box-shadow: 0 0 0 2px rgba(110, 168, 255, 0.18);
+}
+.dk-as .dk-as-jump::-webkit-outer-spin-button,
+.dk-as .dk-as-jump::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .dk-as-flash {
   flex: 0 0 auto;
   display: none;
-  padding: 2px 8px;
-  border-radius: 5px;
-  background: rgba(255, 200, 90, 0.14);
-  border: 1px solid rgba(255, 200, 90, 0.35);
-  color: #ffd479;
-  font-size: 12px;
-  line-height: 1.5;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: rgba(240, 180, 92, 0.12);
+  border: 1px solid rgba(240, 180, 92, 0.32);
+  color: #ffd692;
+  font-size: 11px;
+  line-height: 1.45;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  animation: dk-as-flash-in 0.18s ease;
+}
+@keyframes dk-as-flash-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: none; }
 }
 .dk-as-tools {
   flex: 0 0 auto;
@@ -193,27 +445,26 @@ function injectStyles() {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  padding: 0 2px;
 }
-.dk-as button {
-  padding: 3px 9px;
-  border: 1px solid rgba(140, 170, 255, 0.35);
-  border-radius: 5px;
-  background: rgba(90, 120, 200, 0.16);
-  color: #cfd8ea;
-  font: inherit;
-  cursor: pointer;
+.dk-as-tools > span { color: var(--as-faint); font-size: 10px; }
+.dk-as-tools button:first-child {
+  color: #dbe7ff;
+  border-color: rgba(110, 168, 255, 0.4);
+  background: rgba(110, 168, 255, 0.12);
 }
-.dk-as button:hover { background: rgba(90, 120, 200, 0.34); }
-.dk-as button:active { background: rgba(90, 120, 200, 0.5); }
-.dk-as button:disabled { opacity: 0.4; cursor: default; }
+.dk-as-tools button:first-child:hover {
+  background: rgba(110, 168, 255, 0.24);
+  border-color: rgba(110, 168, 255, 0.62);
+}
 .dk-as-range {
   flex: 0 0 auto;
   max-width: 200px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: #6fd8c2;
-  font-size: 11px;
+  color: #7fe3c2;
+  font: 500 10.5px var(--as-mono);
 }
 .dk-as-name {
   flex: 1 1 auto;
@@ -221,15 +472,18 @@ function injectStyles() {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: #8fb4ff;
+  color: #b7c9e8;
+  font-size: 11.5px;
 }
 .dk-as-wavewrap {
   flex: 0 0 auto;
   position: relative;
   height: ${WAVE_H}px;
-  border-radius: 6px;
-  background: #12161d;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 170, 220, 0.18);
+  background: #0a0e16;
   overflow: hidden;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 .dk-as-wavewrap canvas { display: block; width: 100%; height: 100%; }
 /* 播放进度条：轨道 + 填充 + 切点刻度，整条可点可拖（定位播放位置） */
@@ -237,16 +491,16 @@ function injectStyles() {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 2px;
+  gap: 8px;
+  padding: 0 4px;
 }
 .dk-as-track {
   position: relative;
   flex: 1 1 auto;
-  height: 10px;
-  border-radius: 5px;
-  background: rgba(120, 150, 210, 0.18);
-  box-shadow: inset 0 0 0 1px rgba(120, 150, 210, 0.22);
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(148, 170, 220, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(148, 170, 220, 0.16);
   cursor: pointer;
   overflow: hidden;
 }
@@ -256,9 +510,9 @@ function injectStyles() {
   top: 0;
   height: 100%;
   width: 0;
-  border-radius: 5px;
-  background: linear-gradient(90deg, #2f9c76, #3fd39a);
-  box-shadow: 0 0 6px rgba(63, 211, 154, 0.5);
+  border-radius: 999px;
+  background: linear-gradient(90deg, #22b17d, #3ddc97 55%, #7af0c5);
+  box-shadow: 0 0 8px rgba(61, 220, 151, 0.5);
   transition: width 60ms linear;
 }
 .dk-as-ticks { position: absolute; inset: 0; pointer-events: none; }
@@ -270,8 +524,8 @@ function injectStyles() {
   height: 12px;
   margin: -6px 0 0 -6px;
   border-radius: 50%;
-  background: #eaf5ff;
-  box-shadow: 0 0 0 2px rgba(63, 211, 154, 0.9), 0 1px 4px rgba(0, 0, 0, 0.55);
+  background: #f2f8ff;
+  box-shadow: 0 0 0 2px rgba(61, 220, 151, 0.85), 0 1px 5px rgba(0, 0, 0, 0.6);
   pointer-events: none;
 }
 .dk-as-tick {
@@ -279,100 +533,176 @@ function injectStyles() {
   top: 0;
   width: 1px;
   height: 100%;
-  background: rgba(226, 236, 252, 0.45);
+  background: rgba(226, 236, 252, 0.5);
 }
 .dk-as-proglbl {
   flex: 0 0 auto;
-  min-width: 104px;
+  min-width: 108px;
   text-align: right;
-  color: #9fb0c8;
-  font-size: 11px;
+  color: #9db0d0;
+  font: 500 10.5px var(--as-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.dk-as-sec {
+.dk-as .dk-as-sec {
   flex: 0 0 auto;
   width: 56px;
-  padding: 2px 4px;
-  border: 1px solid rgba(140, 170, 255, 0.35);
-  border-radius: 5px;
-  background: rgba(0, 0, 0, 0.35);
-  color: #cfd8ea;
-  font: inherit;
-  text-align: right;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid rgba(148, 170, 220, 0.2);
+  border-radius: 7px;
+  background: #0a0e16;
+  color: #eef3ff;
+  font: 600 11.5px var(--as-mono);
+  text-align: center;
+  outline: none;
+  appearance: textfield;
+  -webkit-appearance: textfield;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
+.dk-as .dk-as-sec:focus {
+  border-color: rgba(110, 168, 255, 0.75);
+  box-shadow: 0 0 0 2px rgba(110, 168, 255, 0.18);
+}
+.dk-as .dk-as-sec::-webkit-outer-spin-button,
+.dk-as .dk-as-sec::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .dk-as-list {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding-right: 2px;
+  gap: 4px;
+  padding-right: 3px;
+}
+.dk-as-list::-webkit-scrollbar { width: 8px; }
+.dk-as-list::-webkit-scrollbar-track { background: transparent; }
+.dk-as-list::-webkit-scrollbar-thumb {
+  background: rgba(148, 170, 220, 0.22);
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.dk-as-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 170, 220, 0.38);
+  background-clip: padding-box;
 }
 .dk-as-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto auto auto 1fr auto auto;
+  grid-template-areas:
+    "idx time dur . ref del"
+    "prompt prompt prompt prompt prompt prompt";
   align-items: center;
-  gap: 6px;
-  padding: 2px 4px;
-  border-radius: 5px;
-  border: 1px solid transparent;
+  gap: 5px 6px;
+  padding: 6px 7px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 170, 220, 0.12);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.015));
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
 }
+.dk-as-row:hover { border-color: rgba(148, 170, 220, 0.26); }
 .dk-as-row--active {
-  border-color: rgba(120, 170, 255, 0.55);
-  background: rgba(90, 130, 220, 0.14);
+  border-color: rgba(110, 168, 255, 0.62);
+  background: linear-gradient(135deg, rgba(110, 168, 255, 0.2), rgba(167, 139, 250, 0.11));
+  box-shadow: 0 0 0 1px rgba(110, 168, 255, 0.16), 0 6px 18px -12px rgba(110, 168, 255, 0.7);
 }
 /* 试听中的那一段：绿色，编号位置显示 ♪ —— 和波形上的绿块是同一个色 */
 .dk-as-row--playing {
-  border-color: rgba(63, 211, 154, 0.7);
-  background: rgba(35, 160, 115, 0.16);
+  border-color: rgba(61, 220, 151, 0.65);
+  background: linear-gradient(135deg, rgba(61, 220, 151, 0.18), rgba(95, 212, 232, 0.07));
+  box-shadow: 0 0 0 1px rgba(61, 220, 151, 0.15), 0 6px 18px -12px rgba(61, 220, 151, 0.6);
 }
-.dk-as-row--playing .dk-as-idx { color: #3fd39a; font-weight: 700; }
-.dk-as-row--playing .dk-as-time { color: #a9f3d4; }
 .dk-as-idx {
+  grid-area: idx;
   flex: 0 0 auto;
-  width: 20px;
-  color: #7f8ea8;
-  text-align: right;
+  width: 22px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  color: #9fb2d2;
+  font: 600 10.5px var(--as-mono);
+}
+.dk-as-row--active .dk-as-idx {
+  color: #fff;
+  background: rgba(110, 168, 255, 0.28);
+  border-color: rgba(110, 168, 255, 0.45);
+}
+.dk-as-row--playing .dk-as-idx {
+  color: #8ff0c4;
+  background: rgba(61, 220, 151, 0.18);
+  border-color: rgba(61, 220, 151, 0.4);
 }
 .dk-as-time {
+  grid-area: time;
   flex: 0 0 auto;
-  color: #9fb0c8;
+  color: #a8bad8;
+  font: 500 11px var(--as-mono);
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
-.dk-as-time:hover { color: #cfe0ff; text-decoration: underline; }
+.dk-as-time:hover { color: #e3edff; text-decoration: underline; }
+.dk-as-row--playing .dk-as-time { color: #a9f3d4; }
 .dk-as-dur {
+  grid-area: dur;
   flex: 0 0 auto;
   min-width: 40px;
   text-align: right;
-  color: #7f8ea8;
-  font-size: 11px;
+  color: #7d8ea9;
+  font: 500 10.5px var(--as-mono);
+  font-variant-numeric: tabular-nums;
 }
 .dk-as-row--playing .dk-as-dur { color: #a9f3d4; }
-.dk-as-prompt {
-  flex: 1 1 auto;
-  min-width: 40px;
-  padding: 2px 6px;
-  border: 1px solid rgba(140, 170, 255, 0.22);
-  border-radius: 5px;
-  background: rgba(0, 0, 0, 0.3);
-  color: #cfd8ea;
-  font: inherit;
+.dk-as-row .dk-as-prompt {
+  grid-area: prompt;
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid rgba(148, 170, 220, 0.16);
+  border-radius: 7px;
+  background: #0a0e16;
+  color: #dce7fb;
+  font: 11.5px/1.4 var(--as-mono);
+  outline: none;
+  user-select: text;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
-.dk-as-prompt:focus { outline: none; border-color: rgba(140, 180, 255, 0.7); }
-.dk-as-prompt::placeholder { color: #5c6779; }
-.dk-as-del {
+.dk-as .dk-as-prompt::placeholder { color: #4d5b75; }
+.dk-as .dk-as-prompt:focus {
+  border-color: rgba(110, 168, 255, 0.7);
+  box-shadow: 0 0 0 2px rgba(110, 168, 255, 0.16);
+}
+.dk-as .dk-as-del {
+  grid-area: del;
   flex: 0 0 auto;
   width: 20px;
+  height: 20px;
   padding: 0;
-  line-height: 18px;
   text-align: center;
-  color: #8a94a6;
-  border: none;
+  color: #6f7f9b;
+  border: 1px solid transparent;
+  border-radius: 6px;
   background: transparent;
+  font: 600 12px/18px var(--as-mono);
 }
-.dk-as-del:hover { color: #ff8f8f; background: transparent; }
+.dk-as .dk-as-del:hover {
+  color: #ff9cad;
+  background: rgba(255, 90, 110, 0.18);
+  border-color: transparent;
+}
 .dk-as-empty {
-  padding: 10px;
-  color: #6c778a;
+  padding: 14px 12px;
+  margin: 2px 0;
+  border: 1px dashed rgba(148, 170, 220, 0.16);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.012);
+  color: #6f7f9b;
+  font-size: 11px;
   text-align: center;
 }
 
@@ -382,11 +712,11 @@ function injectStyles() {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 5px 6px 6px;
-  border-radius: 6px;
-  background: rgba(90, 130, 220, 0.07);
-  border: 1px solid rgba(120, 150, 210, 0.22);
+  gap: 6px;
+  padding: 7px 8px 8px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
+  border: 1px solid var(--as-line);
 }
 .dk-as-refs-head {
   display: flex;
@@ -395,25 +725,48 @@ function injectStyles() {
   flex-wrap: wrap;
   row-gap: 3px;
 }
-.dk-as-refs-title { color: #8fb4ff; font-weight: 600; }
-.dk-as-refs-count { color: #7f8ea8; font-size: 11px; }
+.dk-as-refs-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #dbe4f6;
+  font-size: 11px;
+  font-weight: 700;
+}
+.dk-as-refs-title::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  background: linear-gradient(135deg, #3ddc97, #5fd4e8);
+}
+.dk-as-refs-count, .dk-as-refs-unit {
+  color: var(--as-faint);
+  font: 500 10px var(--as-mono);
+}
 .dk-as-refs-gap { flex: 1 1 auto; min-width: 4px; }
-.dk-as-refs-unit { color: #7f8ea8; font-size: 11px; }
 .dk-as .dk-as-refs-short {
   flex: 0 0 auto;
   width: 58px;
-  padding: 1px 4px;
-  border: 1px solid rgba(140, 170, 255, 0.35);
-  border-radius: 5px;
-  background: rgba(0, 0, 0, 0.35);
-  color: #cfd8ea;
-  font: inherit;
-  font-size: 11px;
-  text-align: right;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid rgba(148, 170, 220, 0.2);
+  border-radius: 6px;
+  background: #0a0e16;
+  color: #eef3ff;
+  font: 600 10.5px var(--as-mono);
+  text-align: center;
+  outline: none;
+  appearance: textfield;
+  -webkit-appearance: textfield;
+}
+.dk-as .dk-as-refs-short:focus {
+  border-color: rgba(110, 168, 255, 0.75);
+  box-shadow: 0 0 0 2px rgba(110, 168, 255, 0.18);
 }
 .dk-as-refs-grid {
   display: flex;
-  gap: 5px;
+  gap: 6px;
   flex-wrap: nowrap;
 }
 .dk-as-ref-slot {
@@ -421,62 +774,71 @@ function injectStyles() {
   flex: 0 0 auto;
   width: 56px;
   height: 56px;
-  border-radius: 5px;
-  border: 1px dashed rgba(140, 170, 255, 0.32);
-  background: rgba(0, 0, 0, 0.28);
+  border-radius: 9px;
+  border: 1px dashed rgba(148, 170, 220, 0.3);
+  background: #0b0f18;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   overflow: hidden;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
 }
 .dk-as-ref-slot:hover {
-  border-color: rgba(140, 180, 255, 0.78);
-  background: rgba(90, 120, 200, 0.18);
+  border-color: rgba(110, 168, 255, 0.6);
+  background: rgba(110, 168, 255, 0.08);
+  box-shadow: 0 6px 16px -10px rgba(110, 168, 255, 0.55);
 }
 .dk-as-ref-slot--has {
   border-style: solid;
-  border-color: rgba(120, 170, 255, 0.55);
+  border-color: rgba(148, 170, 220, 0.26);
+  background: #090c13;
 }
+.dk-as-ref-slot--has:hover { border-color: rgba(110, 168, 255, 0.55); }
 .dk-as-ref-slot img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
 }
-.dk-as-ref-plus { color: #5c7099; font-size: 18px; line-height: 1; }
+.dk-as-ref-plus {
+  color: #7f95bb;
+  font: 300 20px/1 var(--as-mono);
+}
 /* 删除按钮要压过通用按钮样式，所以多一层选择器 */
 .dk-as .dk-as-ref-del {
   position: absolute;
-  top: 1px;
-  right: 1px;
-  width: 15px;
-  height: 15px;
+  top: 3px;
+  right: 3px;
+  width: 16px;
+  height: 16px;
   min-width: 0;
   padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: rgba(10, 14, 22, 0.82);
-  color: #ff9a9a;
-  font-size: 11px;
-  line-height: 15px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 5px;
+  background: rgba(6, 9, 15, 0.78);
+  color: #ff9cad;
+  font: 600 11px/14px var(--as-mono);
   text-align: center;
   cursor: pointer;
   opacity: 0;
-  transition: opacity 90ms;
+  transition: opacity 90ms, background 0.15s, color 0.15s;
 }
 .dk-as-ref-slot:hover .dk-as-ref-del { opacity: 1; }
-.dk-as .dk-as-ref-del:hover { background: rgba(60, 16, 16, 0.92); color: #ff6b6b; }
+.dk-as .dk-as-ref-del:hover {
+  background: rgba(255, 90, 110, 0.3);
+  border-color: rgba(255, 90, 110, 0.45);
+  color: #fff;
+}
 .dk-as-ref-tag {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  padding: 0 3px;
-  font-size: 9px;
-  line-height: 12px;
-  color: #cfe0ff;
-  background: rgba(10, 14, 22, 0.72);
+  padding: 0 4px;
+  font: 500 9px/14px var(--as-mono);
+  color: #dbe7ff;
+  background: linear-gradient(0deg, rgba(6, 9, 15, 0.88), rgba(6, 9, 15, 0.38));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -484,31 +846,36 @@ function injectStyles() {
 
 /* 段行里的「图 N」按钮 */
 .dk-as .dk-as-refbtn {
+  grid-area: ref;
   flex: 0 0 auto;
   min-width: 32px;
-  padding: 1px 5px;
-  font-size: 11px;
-  color: #7c8aa4;
-  border-color: rgba(140, 170, 255, 0.22);
-  background: rgba(90, 120, 200, 0.08);
+  height: 20px;
+  padding: 0 6px;
+  line-height: 18px;
+  font: 600 10px var(--as-mono);
+  color: #7d8ea9;
+  border-color: rgba(148, 170, 220, 0.18);
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 6px;
 }
-.dk-as .dk-as-refbtn:hover { color: #cfe0ff; }
+.dk-as .dk-as-refbtn:hover { color: #cfe0ff; border-color: rgba(148, 170, 220, 0.36); }
 .dk-as .dk-as-refbtn--on {
-  color: #6fd8c2;
-  border-color: rgba(63, 211, 154, 0.55);
-  background: rgba(35, 160, 115, 0.2);
+  color: #8ff0c4;
+  border-color: rgba(61, 220, 151, 0.42);
+  background: rgba(61, 220, 151, 0.12);
 }
+.dk-as .dk-as-refbtn--on:hover { color: #c8ffe8; border-color: rgba(61, 220, 151, 0.62); }
 
 /* 展开后的段内参考图子行 */
 .dk-as-refsub {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin: 1px 0 6px 26px;
-  padding: 5px 6px;
-  border-radius: 5px;
-  border: 1px solid rgba(120, 170, 255, 0.22);
-  background: rgba(90, 130, 220, 0.08);
+  gap: 6px;
+  margin: 1px 0 6px 24px;
+  padding: 7px 8px 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(110, 168, 255, 0.22);
+  background: linear-gradient(180deg, rgba(110, 168, 255, 0.09), rgba(110, 168, 255, 0.025));
 }
 .dk-as-refsub-head {
   display: flex;
@@ -518,14 +885,21 @@ function injectStyles() {
 .dk-as-refsub-note {
   flex: 1 1 auto;
   min-width: 0;
-  color: #8b98ae;
-  font-size: 11px;
+  color: #9fb2d2;
+  font-size: 10.5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.dk-as-refs-grid--small .dk-as-ref-slot { width: 42px; height: 42px; }
-.dk-as-refs-grid--small .dk-as-ref-plus { font-size: 15px; }
+.dk-as-refsub-head button {
+  height: 20px;
+  padding: 0 7px;
+  line-height: 18px;
+  font-size: 10px;
+  border-radius: 6px;
+}
+.dk-as-refs-grid--small .dk-as-ref-slot { width: 42px; height: 42px; border-radius: 8px; }
+.dk-as-refs-grid--small .dk-as-ref-plus { font-size: 16px; }
 `;
   document.head.appendChild(style);
 }
@@ -737,7 +1111,7 @@ class AudioSplitPanel {
     const gp = el("div", "dk-as-global");
     gp.appendChild(el("span", "dk-as-global-lbl", "全局提示词"));
     this.globalPromptEl = el("textarea", "dk-as-global-input");
-    this.globalPromptEl.rows = 2;
+    this.globalPromptEl.rows = 5;   // 至少显示 5 行（原 2 行，长提示词只能看到开头）
     this.globalPromptEl.placeholder = "所有段共用；某段自己写了就以那段的为准";
     this.globalPromptEl.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.globalPromptEl.addEventListener("keydown", (e) => e.stopPropagation());
@@ -748,9 +1122,10 @@ class AudioSplitPanel {
 
     /* 工具栏 */
     const bar = el("div", "dk-as-bar");
-    this.btnPick = el("button", "", "选择音频");
+    this.btnPick = el("button", "", "选择音频/视频");
+    this.btnPick.title = "选音频，或直接选视频（自动取视频里的音轨）";
     this.btnReload = el("button", "", "重新载入");
-    this.nameEl = el("span", "dk-as-name", "还没选音频");
+    this.nameEl = el("span", "dk-as-name", "还没选音频或视频");
     this.rangeEl = el("span", "dk-as-range");
     this.btnPlay = el("button", "", "▶ 试听本段");
     bar.append(this.btnPick, this.btnReload, this.nameEl, this.rangeEl, this.btnPlay);
@@ -1141,7 +1516,7 @@ class AudioSplitPanel {
       this.jumpInput.value = String(i + 1);
     }
     if (this.execDot) {
-      this.execDot.style.background = this.playing >= 0 ? "#3fd39a" : "#5b8dff";
+      this.execDot.style.background = this.playing >= 0 ? "#3ddc97" : "#6ea8ff";
     }
   }
 
@@ -1532,10 +1907,9 @@ class AudioSplitPanel {
     const rows = 2;
     const gapX = 8;
     const gapY = 8;
-    // 格子只大到「能看清缩略图」为止：节点拉得再宽再高，格子也不跟着膨胀，
-    // 多出来的空间用横向/纵向居中消化掉 —— 不然随手一拉节点，格子就变成海报墙。
+    // 横向 3 图 × 2 行：节点拉宽后每格上限 200px，6 个槽两行铺开；默认宽度下也是 3+3 排列。
     const MAX_CELL_W = 200;
-    const MAX_CELL_H = 150;
+    const MAX_CELL_H = 156;
     const availW = W - rightPad - pad * 2 - gapX * (cols - 1);
     const cellW = Math.max(60, Math.min(MAX_CELL_W, availW / cols));
     const headH = 34;                     // 顶上那行「全局参考图 / 短边」
@@ -1602,27 +1976,60 @@ class AudioSplitPanel {
   drawRefsPanel(ctx) {
     const g = this.refGeometry();
     if (!g) return;
+    const SANS = '"Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif';
+    const MONO = 'ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace';
 
     ctx.save();
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
 
-    // 标题行
-    ctx.fillStyle = "rgba(160,190,235,0.95)";
-    ctx.font = "bold 11px ui-monospace, Consolas, monospace";
-    ctx.fillText("全局参考图", g.pad, g.top - 8);
-    const tw = ctx.measureText("全局参考图").width;
-    ctx.fillStyle = "rgba(120,140,175,0.9)";
-    ctx.font = "10px ui-monospace, Consolas, monospace";
-    ctx.fillText(`${this.globalRefs.length}/${MAX_REFS}`, g.pad + tw + 8, g.top - 8);
+    // 标题行：渐变方块 + 标题 + 计数胶囊
+    const ty = g.top - 8;
+    const dg = ctx.createLinearGradient(g.pad, ty - 9, g.pad + 8, ty - 1);
+    dg.addColorStop(0, "#3ddc97");
+    dg.addColorStop(1, "#5fd4e8");
+    ctx.fillStyle = dg;
+    this.roundRect(ctx, g.pad, ty - 9, 8, 8, 3);
+    ctx.fill();
 
-    // 短边（点一下弹输入）
+    const titleX = g.pad + 13;
+    ctx.fillStyle = "#dbe4f6";
+    ctx.font = `bold 11px ${SANS}`;
+    ctx.fillText("全局参考图", titleX, ty);
+    const tw = ctx.measureText("全局参考图").width;
+
+    const cntTxt = `${this.globalRefs.length}/${MAX_REFS}`;
+    ctx.font = `600 9.5px ${MONO}`;
+    const cw = ctx.measureText(cntTxt).width + 12;
+    const cx = titleX + tw + 7;
+    ctx.fillStyle = "rgba(255,255,255,0.055)";
+    this.roundRect(ctx, cx, ty - 11, cw, 15, 7.5);
+    ctx.fill();
+    ctx.fillStyle = "#9fb2d2";
+    ctx.textBaseline = "middle";
+    ctx.fillText(cntTxt, cx + 6, ty - 3);
+    ctx.textBaseline = "alphabetic";
+
+    // 短边（点一下弹输入）：做成胶囊
     const sr = this.refShortRect();
     if (sr) {
-      ctx.fillStyle = "rgba(120,140,175,0.9)";
-      ctx.textAlign = "right";
-      ctx.fillText(`短边 ${this.refShort} px`, sr.x + sr.w, g.top - 8);
+      const txt = `短边 ${this.refShort} px`;
+      ctx.font = `600 9.5px ${MONO}`;
+      const pw = ctx.measureText(txt).width + 18;
+      const px = sr.x + sr.w - pw;
+      const py = g.top - 23;
+      ctx.fillStyle = "rgba(110,168,255,0.10)";
+      this.roundRect(ctx, px, py, pw, 18, 9);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(110,168,255,0.28)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = "#a9c8f7";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(txt, px + pw / 2, py + 9.5);
       ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
     }
 
     for (let i = 0; i < MAX_REFS; i += 1) {
@@ -1631,14 +2038,14 @@ class AudioSplitPanel {
       const path = this.globalRefs[i];
 
       ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(r.x, r.y, r.w, r.h, 6);
+      if (ctx.roundRect) ctx.roundRect(r.x, r.y, r.w, r.h, 8);
       else ctx.rect(r.x, r.y, r.w, r.h);
 
       if (path) {
         const rec = this.refImage(path);
         ctx.save();
         ctx.clip();
-        ctx.fillStyle = "rgba(30,36,48,1)";
+        ctx.fillStyle = "#0b0f18";
         ctx.fillRect(r.x, r.y, r.w, r.h);
         if (rec.ready && rec.img.naturalWidth) {
           // cover：铺满整格，多出来的居中裁掉
@@ -1656,48 +2063,59 @@ class AudioSplitPanel {
             r.x, r.y, r.w, r.h,
           );
         }
+        ctx.fillStyle = "rgba(6,9,15,0.10)";
+        ctx.fillRect(r.x, r.y, r.w, r.h);
         ctx.restore();
 
-        // 左上角序号
-        ctx.fillStyle = "rgba(0,0,0,0.55)";
+        // 细边框
         ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(r.x + 5, r.y + 5, 20, 16, 4);
+        if (ctx.roundRect) ctx.roundRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, 8);
+        else ctx.rect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1);
+        ctx.strokeStyle = "rgba(148,170,220,0.34)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // 左上角序号
+        ctx.fillStyle = "rgba(6,9,15,0.74)";
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(r.x + 5, r.y + 5, 20, 16, 5);
         else ctx.rect(r.x + 5, r.y + 5, 20, 16);
         ctx.fill();
-        ctx.fillStyle = "rgba(220,235,255,0.95)";
-        ctx.font = "10px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = "#e3edff";
+        ctx.font = `600 10px ${MONO}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(String(i + 1), r.x + 15, r.y + 13);
+        ctx.fillText(String(i + 1), r.x + 15, r.y + 13.5);
 
         // 右上角删除
-        ctx.fillStyle = "rgba(0,0,0,0.55)";
+        ctx.fillStyle = "rgba(6,9,15,0.74)";
         ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(r.x + r.w - 22, r.y + 5, 17, 17, 4);
+        if (ctx.roundRect) ctx.roundRect(r.x + r.w - 22, r.y + 5, 17, 17, 5);
         else ctx.rect(r.x + r.w - 22, r.y + 5, 17, 17);
         ctx.fill();
-        ctx.fillStyle = "rgba(255,190,190,0.95)";
-        ctx.font = "bold 12px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = "#ff9cad";
+        ctx.font = `600 12px ${MONO}`;
         ctx.fillText("×", r.x + r.w - 13.5, r.y + 14);
 
         ctx.textAlign = "left";
         ctx.textBaseline = "alphabetic";
       } else {
-        ctx.fillStyle = "rgba(90,130,220,0.10)";
+        ctx.fillStyle = "rgba(110,168,255,0.055)";
         ctx.fill();
-        ctx.strokeStyle = "rgba(120,150,210,0.45)";
+        ctx.strokeStyle = "rgba(148,170,220,0.30)";
         ctx.lineWidth = 1;
         ctx.setLineDash([5, 4]);
         ctx.stroke();
         ctx.setLineDash([]);
 
-        ctx.fillStyle = "rgba(140,168,210,0.75)";
+        ctx.fillStyle = "#7f95bb";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.font = "14px ui-monospace, Consolas, monospace";
-        ctx.fillText("＋", r.x + r.w / 2, r.y + r.h / 2 - 8);
-        ctx.font = "10px ui-monospace, Consolas, monospace";
-        ctx.fillText(`图${i + 1}`, r.x + r.w / 2, r.y + r.h / 2 + 12);
+        ctx.font = `300 15px ${MONO}`;
+        ctx.fillText("＋", r.x + r.w / 2, r.y + r.h / 2 - 7);
+        ctx.fillStyle = "#6c7f9f";
+        ctx.font = `500 9.5px ${MONO}`;
+        ctx.fillText(`图${i + 1}`, r.x + r.w / 2, r.y + r.h / 2 + 11);
         ctx.textAlign = "left";
         ctx.textBaseline = "alphabetic";
       }
@@ -1885,14 +2303,14 @@ class AudioSplitPanel {
       this.writeWidget("文件路径", data.path);
       await this.loadPeaks(true);
     } catch (err) {
-      this.flash("选择音频失败：" + err);
+      this.flash("选择音频/视频失败：" + err);
     }
   }
 
   async loadPeaks(resetSegments) {
     const path = this.readWidget("文件路径");
     if (!path) {
-      this.nameEl.textContent = "还没选音频";
+      this.nameEl.textContent = "还没选音频或视频";
       this.duration = 0;
       this.peaks = [];
       this.draw();
@@ -2124,6 +2542,7 @@ class AudioSplitPanel {
     this.playing = this.active;
     this.audioEl.currentTime = seg.start;
     this.audioEl.play().catch((err) => {
+      if (err && err.name === "AbortError") return; // 被 stopPlay/切源打断，不算失败
       this.stopPlay();
       this.flash("试听失败：" + err);
     });
@@ -2171,7 +2590,7 @@ class AudioSplitPanel {
     ctx.beginPath();
     ctx.rect(x, y, w, h);
     ctx.clip();
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.075)";
+    ctx.strokeStyle = "rgba(148, 170, 220, 0.10)";
     ctx.lineWidth = 1;
     for (let i = -h; i < w + h; i += 9) {
       ctx.beginPath();
@@ -2190,16 +2609,21 @@ class AudioSplitPanel {
 
     ctx.clearRect(0, 0, w, h);
 
-    // 背景
-    ctx.fillStyle = "#12161d";
+    // 背景：极深蓝黑渐变，和面板卡片同一个色系
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, "#0d1422");
+    bg.addColorStop(0.55, "#0a0f1a");
+    bg.addColorStop(1, "#070a11");
+    ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
 
+    const MONOF = 'ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace';
     if (!this.duration) {
-      ctx.fillStyle = "#5c6779";
-      ctx.font = "12px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = "#687895";
+      ctx.font = `500 11px ${MONOF}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText("选一个音频，波形会画在这里", w / 2, h / 2);
+      ctx.fillText("选一个音频或视频，波形会画在这里", w / 2, h / 2);
       return;
     }
 
@@ -2212,9 +2636,9 @@ class AudioSplitPanel {
 
     // ---- 时间刻度
     const tickStep = this.duration > 120 ? 30 : this.duration > 40 ? 10 : 5;
-    ctx.strokeStyle = "rgba(120, 150, 210, 0.13)";
-    ctx.fillStyle = "#5f6a7d";
-    ctx.font = "10px ui-monospace, Consolas, monospace";
+    ctx.strokeStyle = "rgba(148, 170, 220, 0.09)";
+    ctx.fillStyle = "#5f6f8b";
+    ctx.font = `500 9.5px ${MONOF}`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.lineWidth = 1;
@@ -2232,16 +2656,20 @@ class AudioSplitPanel {
     segs.forEach((seg, i) => {
       if (i % 2 === 1) {
         const x1 = toX(seg.start);
-        ctx.fillStyle = "rgba(255, 255, 255, 0.045)";
+        ctx.fillStyle = "rgba(255, 255, 255, 0.035)";
         ctx.fillRect(x1, plotTop, Math.max(1, toX(seg.end) - x1), plotH);
       }
     });
 
-    // ---- 波形：统一中性蓝；选中/试听靠后面的遮罩和着色区分
+    // ---- 波形：蓝紫渐变的中性色；选中/试听靠后面的遮罩和着色区分
     const n = this.peaks.length;
     if (n) {
       const barW = Math.max(1, w / n);
-      ctx.fillStyle = "#3d6fbf";
+      const waveGrad = ctx.createLinearGradient(0, plotTop, 0, plotTop + plotH);
+      waveGrad.addColorStop(0, "rgba(128, 176, 255, 0.88)");
+      waveGrad.addColorStop(0.5, "rgba(84, 132, 230, 0.96)");
+      waveGrad.addColorStop(1, "rgba(128, 176, 255, 0.88)");
+      ctx.fillStyle = waveGrad;
       for (let i = 0; i < n; i += 1) {
         const amp = Math.max(0.5, (this.peaks[i] || 0) * plotH * 0.46);
         const x = (i / n) * w;
@@ -2257,24 +2685,24 @@ class AudioSplitPanel {
       const isActive = i === this.active;
       const isPlaying = i === this.playing;
       if (isActive && !isPlaying) {
-        ctx.fillStyle = "rgba(96, 150, 255, 0.26)";
+        ctx.fillStyle = "rgba(110, 168, 255, 0.22)";
         ctx.fillRect(x1, plotTop, sw, plotH);
       }
       if (isPlaying) {
-        ctx.fillStyle = "rgba(63, 211, 154, 0.30)";
+        ctx.fillStyle = "rgba(61, 220, 151, 0.24)";
         ctx.fillRect(x1, plotTop, sw, plotH);
       }
       if (isActive || isPlaying) {
-        ctx.fillStyle = isPlaying ? "#3fd39a" : "#6ea8ff";
+        ctx.fillStyle = isPlaying ? "#3ddc97" : "#6ea8ff";
         ctx.fillRect(x1 + 1, plotTop, Math.max(0, sw - 2), 3);
       }
       ctx.fillStyle = isPlaying
-        ? "#3fd39a"
+        ? "#3ddc97"
         : isActive
           ? "#6ea8ff"
           : i % 2 === 0
-            ? "rgba(120, 150, 210, 0.55)"
-            : "rgba(120, 150, 210, 0.3)";
+            ? "rgba(148, 170, 220, 0.42)"
+            : "rgba(148, 170, 220, 0.22)";
       ctx.fillRect(x1 + 1, plotTop + plotH + 3, Math.max(0, sw - 2), 4);
     });
 
@@ -2286,14 +2714,14 @@ class AudioSplitPanel {
     const selX1 = toX(hasSel ? rng.start : 0);
     const selX2 = toX(hasSel ? rng.end : this.duration);
     if (hasSel) {
-      ctx.fillStyle = "rgba(6, 8, 12, 0.8)";
+      ctx.fillStyle = "rgba(4, 6, 11, 0.82)";
       if (selX1 > 0.5) ctx.fillRect(0, plotTop, selX1, plotH);
       if (selX2 < w - 0.5) ctx.fillRect(selX2, plotTop, w - selX2, plotH);
       this.hatch(ctx, 0, plotTop, selX1, plotH);
       this.hatch(ctx, selX2, plotTop, w - selX2, plotH);
     }
     if (segs.length > 1) {
-      ctx.fillStyle = "rgba(6, 8, 12, 0.38)";
+      ctx.fillStyle = "rgba(4, 6, 11, 0.42)";
       segs.forEach((seg, i) => {
         if (i === this.active || i === this.playing) return;
         const x1 = toX(seg.start);
@@ -2307,7 +2735,7 @@ class AudioSplitPanel {
       if (i !== this.active && !isPlaying) return;
       const x1 = toX(seg.start);
       const x2 = toX(seg.end);
-      ctx.strokeStyle = isPlaying ? "#3fd39a" : "#8ab6ff";
+      ctx.strokeStyle = isPlaying ? "#3ddc97" : "#8ab8ff";
       ctx.lineWidth = 2;
       ctx.strokeRect(x1 + 1, plotTop + 1, Math.max(1, x2 - x1) - 2, plotH - 2);
     });
@@ -2323,30 +2751,30 @@ class AudioSplitPanel {
       if (!drawChip) return;
 
       const label = String(i + 1);
-      ctx.font = "bold 10px ui-monospace, Consolas, monospace";
+      ctx.font = `600 10px ${MONOF}`;
       const tw = ctx.measureText(label).width;
-      const cw = tw + 8;
+      const cw = tw + 9;
       const cx = Math.min(x1 + 2, w - cw - 1);
       const chipY = plotTop + 2;
       ctx.fillStyle = isPlaying
-        ? "rgba(20, 90, 66, 0.95)"
+        ? "rgba(12, 70, 51, 0.95)"
         : isActive
-          ? "rgba(28, 56, 110, 0.95)"
-          : "rgba(12, 16, 23, 0.78)";
-      this.roundRect(ctx, cx, chipY, cw, 13, 3);
+          ? "rgba(30, 56, 116, 0.95)"
+          : "rgba(10, 14, 22, 0.82)";
+      this.roundRect(ctx, cx, chipY, cw, 14, 4);
       ctx.fill();
-      ctx.fillStyle = isPlaying ? "#c8ffe8" : isActive ? "#dbe8ff" : "#93a3bb";
+      ctx.fillStyle = isPlaying ? "#c8ffe8" : isActive ? "#e3edff" : "#93a3bb";
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
-      ctx.fillText(label, cx + 4, chipY + 1);
+      ctx.fillText(label, cx + 4.5, chipY + 1.5);
 
       if (sw > 62) {
         const len = seg.end - seg.start;
-        ctx.font = "10px ui-monospace, Consolas, monospace";
-        ctx.fillStyle = isPlaying ? "rgba(200, 255, 232, 0.95)" : "rgba(214, 226, 245, 0.85)";
+        ctx.font = `500 9.5px ${MONOF}`;
+        ctx.fillStyle = isPlaying ? "rgba(200, 255, 232, 0.92)" : "rgba(203, 219, 246, 0.82)";
         ctx.textAlign = "right";
         ctx.textBaseline = "bottom";
-        ctx.fillText(`${len.toFixed(len < 10 ? 2 : 1)}s`, Math.max(x1 + 4, x2 - 9), plotTop + plotH - 2);
+        ctx.fillText(`${len.toFixed(len < 10 ? 2 : 1)}s`, Math.max(x1 + 4, x2 - 9), plotTop + plotH - 3);
       }
     });
 
@@ -2358,11 +2786,11 @@ class AudioSplitPanel {
       const hot = this.drag ? this.drag.b === b : this.hoverB === b;
       ctx.strokeStyle = hot
         ? isEdge
-          ? "#7ff0dd"
-          : "#a9c9ff"
+          ? "#8ff5c8"
+          : "#b8d2ff"
         : isEdge
-          ? "rgba(111, 216, 194, 0.95)"
-          : "rgba(233, 240, 252, 0.72)";
+          ? "rgba(61, 220, 151, 0.85)"
+          : "rgba(226, 235, 250, 0.62)";
       ctx.lineWidth = hot ? 2.5 : isEdge ? 2 : 1.5;
       ctx.beginPath();
       ctx.moveTo(x, plotTop);
@@ -2371,14 +2799,14 @@ class AudioSplitPanel {
 
       if (isEdge) {
         // 顶部小方块 = 裁剪边界的抓手（中间那排竖条是切点抓手，两种形状分开认）
-        ctx.fillStyle = hot ? "#7ff0dd" : "#6fd8c2";
-        this.roundRect(ctx, x - 4, plotTop - 1, 8, 14, 2);
+        ctx.fillStyle = hot ? "#8ff5c8" : "#3ddc97";
+        this.roundRect(ctx, x - 4, plotTop - 1, 8, 14, 2.5);
         ctx.fill();
       } else {
-        ctx.fillStyle = hot ? "#a9c9ff" : "rgba(219, 232, 252, 0.9)";
+        ctx.fillStyle = hot ? "#c2d8ff" : "rgba(224, 235, 252, 0.92)";
         this.roundRect(ctx, x - 3, midY - 11, 6, 22, 3);
         ctx.fill();
-        ctx.fillStyle = "rgba(20, 26, 36, 0.85)";
+        ctx.fillStyle = "rgba(13, 18, 28, 0.9)";
         ctx.fillRect(x - 1, midY - 6, 2, 12);
       }
     });
@@ -2386,15 +2814,15 @@ class AudioSplitPanel {
     // ---- 播放头（试听中实线 + 光晕；光标位置虚线）
     if (this.playing >= 0) {
       const x = toX(this.audioEl.currentTime || 0);
-      ctx.fillStyle = "rgba(63, 211, 154, 0.22)";
+      ctx.fillStyle = "rgba(61, 220, 151, 0.20)";
       ctx.fillRect(x - 3, plotTop, 6, plotH);
-      ctx.fillStyle = "#3fd39a";
+      ctx.fillStyle = "#3ddc97";
       ctx.fillRect(x - 1, plotTop, 2, plotH);
     } else if (this.cursor >= 0 && this.cursor <= this.duration) {
       const x = toX(this.cursor);
       ctx.save();
       ctx.setLineDash([3, 3]);
-      ctx.strokeStyle = "rgba(143, 180, 255, 0.85)";
+      ctx.strokeStyle = "rgba(143, 180, 255, 0.8)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(x + 0.5, plotTop);
@@ -2414,7 +2842,7 @@ class AudioSplitPanel {
       hint.className = "dk-as-empty";
       hint.textContent = this.duration
         ? "还没有分段：拖波形最左/最右那两条青线框出需要的范围，再点「自动等分」"
-        : "选一个音频开始";
+        : "选一个音频或视频开始";
       this.listEl.appendChild(hint);
       this.paintTicks();
       this.updateExecInfo();
@@ -2772,6 +3200,12 @@ if (app && api) {
         if (panelWidget) panelWidget.serialize = false;
 
         node.dkAudio = new AudioSplitPanel(node, mount);
+        // 节点本体 + 原生参数控件统一成与面板一致的深蓝玻璃皮肤（只改绘制，不动交互与取值）
+        skinGlassNode(node, {
+          accent: "#3ddc97",
+          accent2: "#5fd4e8",
+          placeholders: { "文件路径": "未选择音频（可点面板「选择音频/视频」）" },
+        });
 
         // 缩放节点时只标脏重绘（顶部的参考图格子要按新尺寸重排）。
         // 🔴 这里绝不能改 node.size —— 拖拽过程中 panelTopNode 量到的是上一帧
@@ -2805,19 +3239,30 @@ if (app && api) {
           const idx = Math.max(0, Math.round(Number(value) || 1) - 1);
           if (idx !== p.active) p.setActive(idx, false);
         });
+        // 先选比例，再选倍率（2× / 1.5×）→ 「二采MP挡位」只保留对应搭配
+        hook("比例", (n) => syncResolutionTierOptions(n));
+        hook("放大倍率", (n) => syncResolutionTierOptions(n));
+        loadResolutionPresets().then(() => syncResolutionTierOptions(node));
         return ret;
       };
 
       // 打开已有工作流：DOM widget 里的内容不会自动回来，重新读一遍 widget
       const onConfigure = nodeType.prototype.onConfigure;
-      nodeType.prototype.onConfigure = function () {
+      nodeType.prototype.onConfigure = function (info) {
+        const legacyWidgets = isLegacyWidgetValues(info);
+        const legacyWidgetArr = legacyWidgets ? [...info.widgets_values] : null;
+        const legacyOutputs = isLegacyOutputs(info);
         const r = onConfigure?.apply(this, arguments);
         const node = this;
-        // 旧工作流保存时输出口只有 12 个（那时还没有参考图）。ComfyUI 恢复是照着
-        // 存下来的 outputs 建的，不会按后端 RETURN_TYPES 自动补 —— 这里补齐，
-        // 追加在尾部所以已有连线全都不动。
+        // 旧工作流保存时输出口只有 12 个（那时还没有参考图）/ 18 个（还没有分辨率口）。
+        // 这里按当前节点定义补齐并排好顺序；旧图片口的槽对象按名字复用，
+        // 旧连线下标在下面统一迁移。
         ensureOutputs(node, nodeData);
+        if (legacyWidgets) restoreLegacyWidgetValues(node, legacyWidgetArr);
+        const savedTier = findWidget(node, "二采MP挡位")?.value;
+        loadResolutionPresets().then(() => syncResolutionTierOptions(node, savedTier));
         setTimeout(() => {
+          if (legacyOutputs) migrateLegacyImageLinks(node);
           if (node.dkAudio) node.dkAudio.restore();
           // 面板加了参考图区、输出口多了 6 个，老工作流存的节点高度可能装不下，
           // 内容会被裁在节点框外面。这里按实际需要补高 —— 只增不减，
@@ -2873,12 +3318,30 @@ if (app && api) {
   function ensureOutputs(node, nodeData) {
     const types = nodeData?.output;
     if (!node || !Array.isArray(types) || !Array.isArray(node.outputs)) return;
-    if (node.outputs.length >= types.length) return;
     const names = nodeData.output_name || [];
-    while (node.outputs.length < types.length) {
-      const i = node.outputs.length;
-      node.addOutput(String(names[i] || `out${i}`), types[i] || "IMAGE", {});
+    const desired = types.map((type, i) => ({
+      name: String(names[i] || `out${i}`),
+      type: String(type || ""),
+    }));
+    if (node.outputs.length === desired.length
+        && desired.every((d, i) => node.outputs[i]?.name === d.name)) {
+      return;
     }
+    const existing = node.outputs.slice();
+    const used = new Set();
+    const result = [];
+    for (const d of desired) {
+      let slot = existing.find((o) => o && !used.has(o) && o.name === d.name);
+      if (!slot) {
+        node.addOutput(d.name, d.type, {});
+        slot = node.outputs[node.outputs.length - 1];
+      }
+      used.add(slot);
+      result.push(slot);
+    }
+    // 新分辨率口必须排在图片口上面；旧图片槽对象按名字复用，连线 id 不丢。
+    node.outputs.splice(0, node.outputs.length, ...result);
+    node.setDirtyCanvas?.(true, true);
   }
 
   /**

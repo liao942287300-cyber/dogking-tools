@@ -251,7 +251,7 @@ def test_node_declares_six_image_outputs():
     """输出口数量必须和前端槽位数一致，否则「有 6 张图但只有 5 个口」。"""
     types = _split.DogkingAudioSplit.RETURN_TYPES
     names = _split.DogkingAudioSplit.RETURN_NAMES
-    assert len(types) == len(names) == 12 + 6
+    assert len(types) == len(names) == 12 + 5 + 6
     assert types[-6:] == ("IMAGE",) * 6
     assert names[-6:] == ("图1", "图2", "图3", "图4", "图5", "图6")
 
@@ -300,13 +300,13 @@ def test_split_returns_image_tensors(tmp_path):
     )
 
     r = out["result"]
-    assert len(r) == 18
-    first, second = r[12], r[13]
+    assert len(r) == 23
+    first, second = r[17], r[18]
     assert first is not None and second is not None
     # 短边 64：100×200 → 64×128；200×100 → 128×64（各自保持自己的宽高比）
     assert tuple(first.shape) == (1, 128, 64, 3)
     assert tuple(second.shape) == (1, 64, 128, 3)
-    assert r[14:] == (None,) * 4
+    assert r[19:] == (None,) * 4
     assert "本段独立" in out["ui"]["dogking_status"][0]
 
 
@@ -323,6 +323,6 @@ def test_split_falls_back_to_global_when_segment_has_none(tmp_path):
         音频={"waveform": torch.zeros(1, 8000), "sample_rate": 8000},
         unique_id="refs-global",
     )
-    assert out["result"][12] is not None
-    assert tuple(out["result"][12].shape) == (1, 80, 80, 3)
+    assert out["result"][17] is not None
+    assert tuple(out["result"][17].shape) == (1, 80, 80, 3)
     assert "全局" in out["ui"]["dogking_status"][0]

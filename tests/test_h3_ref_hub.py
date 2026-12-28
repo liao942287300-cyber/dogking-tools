@@ -1,0 +1,417 @@
+# -*- coding: utf-8 -*-
+"""
+h3_ref_hub.py 测试（H3 全能参考聚合 + H3 输出聚合）
+
+守七件事：
+
+  ① **一采公式** 和官方 ResolutionSelector 完全一致（含银行家舍入、1024*1024 一步）。
+  ② **二采公式** 和原工作流两条 ComfyMathExpression 完全一致（1,000,000 一步、32 倍数）。
+  ③ **帧数公式** max(5, round(秒*24)) 再抬到 17k+5。
+  ④ **短边限制** 参考图短边缩到指定值、长边等比、不裁不补。
+  ⑤ **独立开关** 关掉的槽位输出 None，没素材也是 None。
+  ⑥ **配置容错** 配置数据为空/畸形/老格式都不能让节点崩。
+  ⑦ **两段式接口** Hub 无输入口、只有 1 个参考包输出；输出聚合节点 1 进 21 出（20 路基础 + 1 路带音轨 VIDEO），逐位一致。
+"""
+
+import importlib
+import json
+import math
+import os
+import sys
+import types
+import wave
+
+import pytest
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 插件根目录
+
+torch = pytest.importorskip("torch")
+Image = pytest.importorskip("PIL.Image")
+np = pytest.importorskip("numpy")
+
+# comfy.utils 在 ComfyUI 根目录下，测试时把根目录塞进 sys.path
+COMFY_ROOT = os.path.dirname(os.path.dirname(HERE))
+if COMFY_ROOT not in sys.path:
+    sys.path.insert(0, COMFY_ROOT)
+
+
+def _load_pkg():
+    """h3_ref_hub 用的是包内相对 import，得先造一个可导入的包壳。"""
+    name = "dk_h3_ref_hub_test_pkg"
+    if name not in sys.modules:
+        pkg = types.ModuleType(name)
+        pkg.__path__ = [HERE]
+        sys.modules[name] = pkg
+    return importlib.import_module(name + ".h3_ref_hub")
+
+
+hub = _load_pkg()
+
+IMG_OFFSET = 6
+AUD_OFFSET = IMG_OFFSET + hub.MAX_IMAGES
+VID_OFFSET = AUD_OFFSET + hub.MAX_AUDIOS
+BUNDLE_OUT = VID_OFFSET + 2     # 参考包里的 20 个原始值
+TOTAL_OUT = BUNDLE_OUT + 1      # 输出聚合节点多 1 路 VIDEO
+
+
+# ---------------------------------------------------------------- 造素材
+
+def _make_image(path, w, h, color=(120, 160, 200)):
+    Image.new("RGB", (w, h), color).save(path)
+    return str(path)
+
+
+def _make_wav(path, seconds=0.25, rate=8000):
+    n = int(seconds * rate)
+    data = (np.sin(np.linspace(0, 100, n)) * 8000).astype(np.int16)
+    with wave.open(str(path), "wb") as fh:
+        fh.setnchannels(1)
+        fh.setsampwidth(2)
+        fh.setframerate(rate)
+        fh.writeframes(data.tobytes())
+    return str(path)
+
+
+def _cfg(images=(), audios=(), video=None):
+    return json.dumps({
+        "images": list(images),
+        "audios": list(audios),
+        "video": video or {"path": "", "on": True},
+    })
+
+
+# ---------------------------------------------------------------- ① 一采公式
+
+@pytest.mark.parametrize("ratio,mp,multiple", [
+    ("16:9", 0.6, 32),
+    ("16:9", 0.4, 32),
+    ("9:16", 0.6, 32),
+    ("1:1", 1.0, 8),
+    ("4:3", 0.7, 32),
+    ("21:9", 1.5, 32),
+])
+def test_first_pass_matches_official_formula(ratio, mp, multiple):
+    """和官方 nodes_resolution.ResolutionSelector 的算式逐项对拍。"""
+    w_ratio, h_ratio = hub.ASPECT_RATIOS[ratio]
+    total = mp * 1024 * 1024
+    scale = math.sqrt(total / (w_ratio * h_ratio))
+    want_w = round(w_ratio * scale / multiple) * multiple
+    want_h = round(h_ratio * scale / multiple) * multiple
+    got_w, got_h = hub.compute_first_pass(ratio, mp, multiple)
+    assert (got_w, got_h) == (want_w, want_h)
+    assert got_w % multiple == 0 and got_h % multiple == 0
+
+
+def test_first_pass_known_values():
+    assert hub.compute_first_pass("16:9", 0.6, 32) == (1056, 608)
+    assert hub.compute_first_pass("16:9", 0.4, 32) == (864, 480)
+    assert hub.compute_first_pass("9:16", 0.6, 32) == (608, 1056)
+    # 未知比例/畸形像素回退默认，不抛异常
+    assert hub.compute_first_pass("??", "abc", 32) == hub.compute_first_pass("16:9", 0.6, 32)
+
+
+# ---------------------------------------------------------------- ② 二采公式
+
+@pytest.mark.parametrize("a,b,c", [
+    (1056, 608, 1.3), (1344, 768, 1.3), (544, 960, 1.0), (864, 480, 3.69), (832, 832, 2.0),
+])
+def test_second_pass_matches_workflow_expressions(a, b, c):
+    """和工作流两条 ComfyMathExpression 逐位一致。"""
+    want_w = math.ceil(math.sqrt(c * 1000000 * a / b) / 32) * 32
+    want_h = math.ceil(((math.ceil(math.sqrt(c * 1000000 * a / b) / 32) * 32) * b / a) / 32) * 32
+    got_w, got_h = hub.compute_second_pass(a, b, c, 32)
+    assert (got_w, got_h) == (want_w, want_h)
+    assert got_w % 32 == 0 and got_h % 32 == 0
+    assert got_w >= a and got_h >= b
+
+
+def test_second_pass_known_value():
+    assert hub.compute_second_pass(1056, 608, 1.3) == (1504, 896)
+    assert hub.compute_second_pass(1056, 608, 1.3, 32) == (1504, 896)
+
+
+def test_second_pass_zero_means_passthrough():
+    assert hub.compute_second_pass(1056, 608, 0) == (1056, 608)
+    assert hub.compute_second_pass(1056, 608, -1) == (1056, 608)
+
+
+def test_second_pass_invalid_source_raises():
+    with pytest.raises(ValueError):
+        hub.compute_second_pass(0, 608, 1.3)
+
+
+# ---------------------------------------------------------------- ③ 帧数公式
+
+@pytest.mark.parametrize("sec,want", [
+    (10.0, 243),
+    (5.0, 124),
+    (1.0, 39),
+    (15.0, 362),
+    (0.2, 5),
+    (0.1, 5),
+    (4.6, 124),
+])
+def test_length_formula(sec, want):
+    got = hub.compute_length(sec)
+    assert got == want
+    assert got % 17 == 5 or got == 5
+    # 同一公式直接对拍
+    raw = max(5, round(sec * 24))
+    assert got == max(5, min(raw + (5 - (raw % 17)) % 17, 3600))
+
+
+def test_length_capped():
+    assert hub.compute_length(9999) == 3600
+
+
+# ---------------------------------------------------------------- ④ 短边限制
+
+def test_resize_tensor_downscale_short_edge():
+    img = torch.rand(1, 100, 200, 3)
+    out = hub.resize_image_tensor(img, 64)
+    assert tuple(out.shape) == (1, 64, 128, 3)
+    # 竖图：短边是宽
+    out2 = hub.resize_image_tensor(torch.rand(1, 200, 100, 3), 64)
+    assert tuple(out2.shape) == (1, 128, 64, 3)
+
+
+def test_resize_tensor_upscale_and_zero():
+    img = torch.rand(1, 50, 80, 3)
+    out = hub.resize_image_tensor(img, 100)   # 50 -> 100，放大两倍
+    assert tuple(out.shape) == (1, 100, 160, 3)
+    same = hub.resize_image_tensor(img, 0)
+    assert same is img                      # 0 = 不限制，原样返回
+    assert hub.resize_image_tensor(None, 64) is None
+
+
+def test_reference_video_decode_size_matches_adapt_canvas():
+    # 4K 横屏压到 adapt_canvas 的 768 短边画布
+    assert hub.reference_video_decode_size(3840, 2160) == (1344, 768)
+    # 源片比画布小时不放大，只对齐 32
+    assert hub.reference_video_decode_size(640, 480) == (640, 480)
+    assert hub.reference_video_decode_size(650, 480) == (640, 480)
+
+
+@pytest.mark.parametrize("dur,want", [(5.0, 124), (0.5, 22), (10.0, 243), (999.0, 362), (0.0, 5)])
+def test_ref_video_frame_count(dur, want):
+    got = hub.ref_video_frame_count(dur)
+    assert got == want
+    assert got % 17 == 5
+
+
+# ---------------------------------------------------------------- ⑥ 配置容错
+
+@pytest.mark.parametrize("raw", ["", "null", "[]", "not json", '{"images": "abc"}', "{}", None])
+def test_config_never_raises(raw):
+    cfg = hub.parse_hub_config(raw)
+    assert len(cfg["images"]) == hub.MAX_IMAGES
+    assert len(cfg["audios"]) == hub.MAX_AUDIOS
+    assert all(s == {"path": "", "on": True} for s in cfg["images"])
+    assert cfg["video"] == {"path": "", "on": True}
+
+
+def test_config_plain_paths_and_switches():
+    raw = json.dumps({
+        "images": ["a.png", {"path": "b.png", "on": False}, {"path": "c.png", "on": "关"}],
+        "audios": [{"path": "v.wav", "on": 0}, {"path": "w.wav"}],
+        "video": {"path": "v.mp4", "on": "false"},
+    }, ensure_ascii=False)
+    cfg = hub.parse_hub_config(raw)
+    assert cfg["images"][0] == {"path": "a.png", "on": True}
+    assert cfg["images"][1] == {"path": "b.png", "on": False}
+    assert cfg["images"][2] == {"path": "c.png", "on": False}
+    assert cfg["audios"][0] == {"path": "v.wav", "on": False}
+    assert cfg["audios"][1] == {"path": "w.wav", "on": True}
+    assert cfg["video"] == {"path": "v.mp4", "on": False}
+
+
+def test_dump_roundtrip():
+    cfg = hub.parse_hub_config("")
+    cfg["images"][0] = {"path": "C:/a b/图.png", "on": False}
+    cfg["video"] = {"path": "D:/v.mp4", "on": True}
+    back = hub.parse_hub_config(hub.dump_hub_config(cfg))
+    assert back == cfg
+
+
+# ---------------------------------------------------------------- 节点接口
+
+def test_node_interface_names():
+    spec = hub.DogkingH3RefHub.INPUT_TYPES()
+    req = spec["required"]
+    assert list(req) == list(hub.WIDGET_NAMES)
+    assert "optional" not in spec or not spec["optional"]
+    # Hub 本体：不要任何输入口，只保留 1 个参考包输出口
+    assert hub.DogkingH3RefHub.RETURN_TYPES == (hub.HUB_BUNDLE_TYPE,)
+    assert hub.DogkingH3RefHub.RETURN_NAMES == ("参考包",)
+    # 输出聚合节点：1 进 21 出（20 路基础输出 + 1 路带音轨 VIDEO）
+    out_in = hub.DogkingH3RefHubOut.INPUT_TYPES()["required"]
+    assert list(out_in) == ["参考包"]
+    assert out_in["参考包"][0] == hub.HUB_BUNDLE_TYPE
+    assert len(hub.DogkingH3RefHubOut.RETURN_TYPES) == TOTAL_OUT
+    assert len(hub.DogkingH3RefHubOut.RETURN_NAMES) == TOTAL_OUT
+    assert hub.DogkingH3RefHubOut.RETURN_TYPES[-1] == "VIDEO"
+    assert hub.DogkingH3RefHubOut.RETURN_NAMES[:6] == (
+        "提示词", "一采宽", "一采高", "二采宽", "二采高", "帧数")
+    assert hub.DogkingH3RefHubOut.RETURN_NAMES[IMG_OFFSET] == "参考图1"
+    assert hub.DogkingH3RefHubOut.RETURN_NAMES[IMG_OFFSET + 8] == "参考图9"
+    assert hub.DogkingH3RefHubOut.RETURN_NAMES[AUD_OFFSET] == "参考音频1"
+    assert hub.DogkingH3RefHubOut.RETURN_NAMES[AUD_OFFSET + 2] == "参考音频3"
+    assert hub.DogkingH3RefHubOut.RETURN_NAMES[VID_OFFSET:] == (
+        "参考视频", "视频音频", "参考视频（带音频）")
+    assert "DogkingH3RefHub" in hub.NODE_CLASS_MAPPINGS
+    assert "DogkingH3RefHubOut" in hub.NODE_CLASS_MAPPINGS
+
+
+# ---------------------------------------------------------------- ⑤ 执行 / 开关
+
+def _run_bundle(**kwargs):
+    node = hub.DogkingH3RefHub()
+    args = dict(提示词="hello", 画面比例="16:9", 一采像素=0.6, 对齐倍数=32,
+                二采像素=1.3, 参考短边=64, 视频时长=10.0, 配置数据="")
+    args.update(kwargs)
+    out = node.aggregate(**args)
+    result = out["result"]
+    assert isinstance(result, tuple) and len(result) == 1
+    bundle = result[0]
+    assert isinstance(bundle, tuple) and len(bundle) == BUNDLE_OUT
+    return bundle, out["ui"]["dk_hub_status"][0]
+
+
+def _run(**kwargs):
+    """运行 Hub 并把「参考包」交给输出聚合节点拆成 21 路输出。"""
+    bundle, status = _run_bundle(**kwargs)
+    unpacked = hub.DogkingH3RefHubOut().split(参考包=bundle)
+    assert isinstance(unpacked, tuple) and len(unpacked) == TOTAL_OUT
+    return unpacked, status
+
+
+def test_execute_empty_returns_none_everywhere(tmp_path):
+    res, status = _run(配置数据=_cfg())
+    assert len(res) == TOTAL_OUT
+    prompt, w1, h1, w2, h2, length = res[:6]
+    assert prompt == "hello"
+    assert (w1, h1) == (1056, 608)
+    assert (w2, h2) == (1504, 896)
+    assert length == 243
+    assert res[IMG_OFFSET:AUD_OFFSET] == (None,) * 9
+    assert res[AUD_OFFSET:VID_OFFSET] == (None,) * 3
+    assert res[VID_OFFSET:] == (None, None, None)
+    assert "一采 1056×608" in status and "243" in status
+
+
+def test_hub_returns_single_bundle_and_output_node_unpacks(tmp_path):
+    p1 = _make_image(tmp_path / "a.png", 200, 100)
+    bundle, _ = _run_bundle(配置数据=_cfg(images=[{"path": p1, "on": True}]))
+    assert isinstance(bundle, tuple) and len(bundle) == BUNDLE_OUT
+    out = hub.DogkingH3RefHubOut()
+    unpacked = out.split(参考包=bundle)
+    assert unpacked[:BUNDLE_OUT] == bundle and unpacked[-1] is None
+    assert out.split(参考包={"outputs": bundle}) == unpacked
+
+
+def test_output_node_rejects_bad_bundle():
+    out = hub.DogkingH3RefHubOut()
+    for bad in (None, "not a bundle", (1, 2, 3), (1,) * TOTAL_OUT, {"x": 1}):
+        with pytest.raises(ValueError):
+            out.split(参考包=bad)
+
+
+def test_output_node_video_output_bundles_frames_and_audio():
+    frames = torch.rand(5, 64, 64, 3)
+    audio = {"waveform": torch.zeros(1, 4000, 2), "sample_rate": 8000}
+    bundle = (None,) * VID_OFFSET + (frames, audio)
+    res = hub.DogkingH3RefHubOut().split(参考包=bundle)
+    assert len(res) == TOTAL_OUT
+    assert res[:BUNDLE_OUT] == bundle
+    comps = res[-1].get_components()
+    assert tuple(comps.images.shape) == (5, 64, 64, 3)
+    assert comps.frame_rate == 24
+    assert comps.audio is not None and comps.audio["sample_rate"] == 8000
+    assert tuple(comps.audio["waveform"].shape) == (1, 4000, 2)
+
+
+def test_output_node_video_output_supports_silent_video():
+    frames = torch.zeros(5, 32, 32, 3)
+    bundle = (None,) * VID_OFFSET + (frames, None)
+    video = hub.DogkingH3RefHubOut().split(参考包=bundle)[-1]
+    comps = video.get_components()
+    assert comps.audio is None and tuple(comps.images.shape) == (5, 32, 32, 3)
+
+
+def test_execute_video_slot_builds_video_with_audio(tmp_path, monkeypatch):
+    vpath = tmp_path / "clip.mp4"
+    vpath.write_bytes(b"fake")
+    monkeypatch.setattr(hub, "resolve_audio_path", lambda p: p if os.path.isfile(p) else None)
+    monkeypatch.setattr(hub, "probe_video", lambda p: {
+        "width": 64, "height": 64, "duration": 0.25, "has_audio": True})
+    monkeypatch.setattr(hub, "decode_frames", lambda path, start, count, size:
+                        torch.rand(count, size[1], size[0], 3))
+    monkeypatch.setattr(hub, "load_waveform", lambda p: (torch.zeros(1, 2000), 8000))
+    res, status = _run(配置数据=_cfg(video={"path": str(vpath), "on": True}))
+    assert tuple(res[VID_OFFSET].shape) == (22, 64, 64, 3)
+    assert res[VID_OFFSET + 1]["sample_rate"] == 8000
+    comps = res[-1].get_components()
+    assert tuple(comps.images.shape) == (22, 64, 64, 3)
+    assert comps.frame_rate == 24 and comps.audio["sample_rate"] == 8000
+    assert "音轨" in status
+
+
+def test_execute_files_and_switches(tmp_path):
+    p1 = _make_image(tmp_path / "a.png", 200, 100)
+    p2 = _make_image(tmp_path / "b.png", 80, 120, (200, 10, 10))
+    w1 = _make_wav(tmp_path / "a.wav", 0.25)
+    cfg = _cfg(
+        images=[
+            {"path": p1, "on": True},
+            {"path": p2, "on": False},          # 开关关了 → None
+            {"path": p1, "on": "false"},        # 字符串 false → None
+        ],
+        audios=[{"path": w1, "on": True}, {"path": w1, "on": False}],
+    )
+    res, status = _run(配置数据=cfg)
+    imgs = res[IMG_OFFSET:AUD_OFFSET]
+    auds = res[AUD_OFFSET:VID_OFFSET]
+
+    assert tuple(imgs[0].shape) == (1, 64, 128, 3)     # 短边 64，长边等比 128
+    assert imgs[1] is None and imgs[2] is None
+    assert isinstance(auds[0], dict) and "waveform" in auds[0]
+    assert auds[0]["sample_rate"] == 8000
+    assert auds[1] is None and auds[2] is None
+    assert res[VID_OFFSET:] == (None, None, None)
+    assert "参考图 1/9" in status and "参考音频 1/3" in status
+
+
+def test_execute_short_edge_zero_keeps_original(tmp_path):
+    p1 = _make_image(tmp_path / "a.png", 200, 100)
+    res, _ = _run(参考短边=0, 配置数据=_cfg(images=[{"path": p1, "on": True}]))
+    assert tuple(res[IMG_OFFSET].shape) == (1, 100, 200, 3)
+
+
+def test_empty_path_slot_is_none_even_when_on():
+    cfg = _cfg(
+        images=[{"path": "", "on": True}],
+        audios=[{"path": "", "on": True}],
+        video={"path": "", "on": True},
+    )
+    res, _ = _run(配置数据=cfg)
+    assert res[IMG_OFFSET:AUD_OFFSET] == (None,) * 9
+    assert res[AUD_OFFSET:VID_OFFSET] == (None,) * 3
+    assert res[VID_OFFSET:] == (None, None, None)
+
+
+def test_missing_file_raises_clear_error(tmp_path):
+    cfg = _cfg(images=[{"path": str(tmp_path / "missing.png"), "on": True}])
+    with pytest.raises(ValueError, match="参考图1"):
+        _run(配置数据=cfg)
+    cfg = _cfg(audios=[{"path": str(tmp_path / "missing.wav"), "on": True}])
+    with pytest.raises(ValueError, match="参考音频1"):
+        _run(配置数据=cfg)
+    cfg = _cfg(video={"path": str(tmp_path / "missing.mp4"), "on": True})
+    with pytest.raises(ValueError, match="参考视频"):
+        _run(配置数据=cfg)
+
+
+def test_disabled_missing_file_does_not_raise(tmp_path):
+    cfg = _cfg(images=[{"path": str(tmp_path / "missing.png"), "on": False}])
+    res, _ = _run(配置数据=cfg)
+    assert res[IMG_OFFSET] is None

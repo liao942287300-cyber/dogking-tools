@@ -456,6 +456,12 @@ export function createPanelHost(node, opts) {
           state.panel.root.style.minHeight = `${node.__dkPanelH}px`;
         }
       } catch (err) { /* ignore */ }
+      // 新面板没有旧面板的状态条文本 → 补上（展开/重建后仍能看到「第 N/M 张」）
+      try {
+        if (state.panel && typeof state.panel.setStatus === "function") {
+          state.panel.setStatus(state.status || node.dogkingStatus || "");
+        }
+      } catch (err) { /* ignore */ }
     } catch (err) {
       console.error("[dogking-tools] 面板创建失败", err);
     }
@@ -652,6 +658,13 @@ export function createPanelHost(node, opts) {
   function setStatus(text) {
     state.status = String(text || "");
     node.dogkingStatus = state.status;
+    // 节点底部那条 canvas 徽标在面板展开时会被 DOM 面板盖住（面板是 growable 行，
+    // 会吃掉底部预留的 STATUS_BAR_H）→ 同步一份到面板顶部，展开时也能看到进度。
+    try {
+      if (state.panel && typeof state.panel.setStatus === "function") {
+        state.panel.setStatus(state.status);
+      }
+    } catch (err) { /* 面板状态条画不出来不影响主流程 */ }
     node.setDirtyCanvas?.(true, true);
   }
 

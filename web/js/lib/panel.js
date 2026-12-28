@@ -145,6 +145,9 @@ export class PvPanel {
 
     toolbar.append(this.crumbEl, this.searchEl, this.countEl, this.refreshBtn);
 
+    /* ---- 运行状态条（节点执行的「第 N/M 张」等，展开面板时也看得见） ---- */
+    this.runStatusEl = el("div", "dk-pv-runstatus", "");
+
     // 随机模式专用控件（其他模式不插入 DOM，避免占位）
     //
     // 这里**刻意不放数字输入框**：随机数量是节点上的 INT widget，
@@ -254,7 +257,7 @@ export class PvPanel {
 
     footer.append(pager, this.sizeSel, this.selCountEl, actions);
 
-    root.append(toolbar, scroll, footer);
+    root.append(toolbar, this.runStatusEl, scroll, footer);
 
     /* ---- 事件隔离（决策 1，必须做） ---- */
     // 不隔离的话：点卡片会被 litegraph 当成节点拖拽，右键会弹画布菜单
@@ -662,6 +665,19 @@ export class PvPanel {
 
   /* ------------------------------------------------------------ 公开 API */
 
+  /**
+   * 把节点底部状态条（如「第 3/100 张（排队输出）」）同步显示到面板顶部。
+   * 空串 = 隐藏整条。只改 textContent，不碰列表 / 尺寸。
+   */
+  setStatus(text) {
+    const node = this.runStatusEl;
+    if (!node) return;
+    const next = String(text || "").trim();
+    node.textContent = next;
+    node.title = next;
+    node.classList.toggle("is-open", Boolean(next));
+  }
+
   /** 重置到第 1 页并**跳过缓存**重拉（工具条 ↻） */
   refresh() {
     return this._load(1, { refresh: true });
@@ -759,6 +775,7 @@ export class PvPanel {
     this.root = null;
     this.listEl = null;
     this.scrollEl = null;
+    this.runStatusEl = null;
   }
 }
 

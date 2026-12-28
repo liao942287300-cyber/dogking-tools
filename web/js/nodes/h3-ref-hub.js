@@ -1,0 +1,1975 @@
+/**
+ * H3 全能参考聚合 —— 前端面板
+ *
+ * 一个节点做完参数 + 素材的聚合：
+ *   · 顶部状态条：一采 / 二采 / 帧数 / 启用素材数 实时跟着参数变
+ *   · 参数卡：画面比例（8 个胶囊）、一采像素 + 对齐倍数、成片输出像素（二采）、
+ *            参考图短边、视频时长、提示词
+ *   · 参考图 9 槽：点缩略图选图（支持一次多选顺着往后填）、右上角独立开关、
+ *                缩略图下方显示「原图尺寸 → 短边限制后的尺寸」
+ *   · 参考音频 3 槽 + 参考视频 1 槽：点槽位选文件；音频可点左侧按钮试听（波形进度），
+ *                视频可点画面试看（带声音、进度条与时间）；带时长 / 采样率 / 波形 / 元信息
+ *   · 每个槽位右上角（音频在行尾）都有自己的独立开关；空槽（未选素材）开关禁用置灰
+ *   · 节点没有任何输入口；只有 1 个「参考包」输出口，接 H3 输出聚合节点展开成 20 路
+ *
+ * 数据怎么存：全部写进后端定义好的隐藏 widget（提示词 / 画面比例 / 一采像素 / 对齐倍数 /
+ * 二采像素 / 参考短边 / 视频时长 / 配置数据），workflow JSON 原样保存，不另开存储。
+ *
+ * 几条约定（和 dogking-tools 其它节点一致）：
+ *   1. DOM 事件 stopPropagation，避免拖输入框把整个节点拖走；keydown 也要拦，不然打字会触发画布快捷键。
+ *   2. 拖文件选择框 / 读元数据都是异步的，busy 里做去重，防止连点弹一串请求。
+ *   3. 面板高度固定 PANEL_HEIGHT（DOM widget getHeight），绝不写依赖 node.size 的反馈环。
+ *   4. 打开工作流时不发任何请求 —— 只有存在路径且 meta 缓存里没有的槽位才去查尺寸。
+ */
+
+const comfyAPI = window.comfyAPI || {};
+const app = comfyAPI.app?.app;
+const api = comfyAPI.api?.api;
+
+import { skinGlassNode } from "../lib/glass-node.js";
+
+const NODE_NAME = "DogkingH3RefHub";
+const OUT_NODE_NAME = "DogkingH3RefHubOut";
+const MAX_IMAGES = 9;
+const MAX_AUDIOS = 3;
+const PANEL_HEIGHT = 1030;
+const PANEL_WIDTH = 600;
+
+// 后端 required 里的 8 个 widget，面板接管显示，节点上全部隐藏
+const HIDDEN_WIDGETS = [
+  "提示词", "画面比例", "一采像素", "对齐倍数",
+  "二采像素", "参考短边", "视频时长", "配置数据",
+];
+
+const DEFAULT_RATIO = "16:9";
+const DEFAULT_ONE_MP = 0.6;
+const DEFAULT_MULTIPLE = 32;
+const DEFAULT_TWO_MP = 1.3;
+const DEFAULT_SHORT_EDGE = 928;
+const DEFAULT_SECONDS = 10;
+
+// 和后端 h3_ref_hub.ASPECT_RATIOS 一致
+const ASPECT = {
+  "1:1": [1, 1], "2:3": [2, 3], "3:2": [3, 2], "3:4": [3, 4],
+  "4:3": [4, 3], "9:16": [9, 16], "16:9": [16, 9], "21:9": [21, 9],
+};
+// 面板上的比例胶囊：常用的排前面，两行四列
+const RATIO_BUTTONS = [
+  { key: "16:9", sub: "横屏" }, { key: "9:16", sub: "竖屏" },
+  { key: "1:1", sub: "方形" }, { key: "4:3", sub: "横屏" },
+  { key: "3:4", sub: "竖屏" }, { key: "3:2", sub: "横屏" },
+  { key: "2:3", sub: "竖屏" }, { key: "21:9", sub: "超宽" },
+];
+const MULTIPLE_OPTIONS = [8, 16, 32, 64, 128];
+
+const FPS = 24;
+const REF_MAX_SIDE = 4096;
+
+/* ==================================================================== 纯函数 */
+
+/** apiURL：新版前端带 /api 前缀，老版原样返回 */
+function apiURL(path) {
+  return typeof api?.apiURL === "function" ? api.apiURL(path) : path;
+}
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function baseName(path) {
+  const text = String(path || "").replace(/\\/g, "/");
+  const parts = text.split("/").filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : text;
+}
+
+function num(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function clamp(value, lo, hi) {
+  return Math.min(hi, Math.max(lo, value));
+}
+
+/** 和 Python round() 一致（.5 取偶），保证前端预览和后端计算逐位相同 */
+function pyRound(x) {
+  const f = Math.floor(x);
+  const d = x - f;
+  if (d > 0.5) return f + 1;
+  if (d < 0.5) return f;
+  return f % 2 === 0 ? f : f + 1;
+}
+
+/** 一采宽高 —— 和官方 ResolutionSelector / 后端 compute_first_pass 一致 */
+function computeFirst(ratioKey, mp, step) {
+  const pair = ASPECT[ratioKey] || ASPECT[DEFAULT_RATIO];
+  const m = clamp(num(mp, DEFAULT_ONE_MP), 0.01, 64);
+  const s = Math.max(1, Math.min(512, Math.round(num(step, DEFAULT_MULTIPLE))));
+  const total = m * 1024 * 1024;
+  const scale = Math.sqrt(total / (pair[0] * pair[1]));
+  const w = Math.max(s, pyRound((pair[0] * scale) / s) * s);
+  const h = Math.max(s, pyRound((pair[1] * scale) / s) * s);
+  return [w, h];
+}
+
+/** 二采宽高 —— 和工作流两条数学表达式 / 后端 compute_second_pass 一致 */
+function computeSecond(w1, h1, mp, step = 32) {
+  const c = num(mp, 0);
+  if (c <= 0 || !w1 || !h1) return [w1, h1];
+  const w = Math.ceil(Math.sqrt((c * 1000000 * w1) / h1) / step) * step;
+  const h = Math.ceil(((w * h1) / w1) / step) * step;
+  return [w, h];
+}
+
+/** 视频时长（秒）→ 帧数：max(5, round(秒*24)) 再抬到 17k+5，封顶 3600 */
+function computeLength(seconds) {
+  const sec = num(seconds, DEFAULT_SECONDS);
+  const raw = Math.max(5, pyRound(sec * FPS));
+  const len = raw + ((5 - (raw % 17)) % 17);
+  return Math.max(5, Math.min(len, 3600));
+}
+
+/** 参考图短边限制后的尺寸：和后端 load_reference_image 的缩放规则一致 */
+function outputDims(w, h, shortEdge) {
+  const tw = Math.max(1, Math.round(num(w, 1)));
+  const th = Math.max(1, Math.round(num(h, 1)));
+  const target = Math.round(num(shortEdge, 0));
+  let scale = 1.0;
+  if (target > 0) scale = target / Math.min(tw, th);
+  const longSide = Math.max(tw, th) * scale;
+  if (longSide > REF_MAX_SIDE) scale *= REF_MAX_SIDE / longSide;
+  if (Math.abs(scale - 1) <= 1e-3) return [tw, th];
+  return [Math.max(1, pyRound(tw * scale)), Math.max(1, pyRound(th * scale))];
+}
+
+/** 参考视频解码尺寸 —— 和后端 reference_video_decode_size（MiniMax adapt_canvas）一致 */
+function refVideoDecodeSize(width, height) {
+  const w = Math.max(1, Math.round(num(width, 0) || 1));
+  const h = Math.max(1, Math.round(num(height, 0) || 1));
+  const ratio = w / h;
+  let nomW, nomH;
+  if (ratio >= 1) { nomW = 768 * ratio; nomH = 768; } else { nomW = 768; nomH = 768 / ratio; }
+  const MAX_PIXELS = 768 * 1344;
+  if (nomW * nomH > MAX_PIXELS) {
+    const s = Math.sqrt(MAX_PIXELS / (nomW * nomH));
+    nomW *= s; nomH *= s;
+  }
+  let cw = Math.max(32, pyRound(nomW / 32) * 32);
+  let ch = Math.max(32, pyRound(nomH / 32) * 32);
+  if (w * h < cw * ch) {
+    cw = Math.max(32, pyRound(w / 32) * 32);
+    ch = Math.max(32, pyRound(h / 32) * 32);
+  }
+  return [cw, ch];
+}
+
+/** 参考视频取帧数 —— 和后端 ref_video_frame_count 一致 */
+function refVideoFrames(duration) {
+  const dur = num(duration, 0);
+  if (dur <= 0) return 5;
+  let n = Math.min(362, Math.max(5, Math.round(dur * FPS)));
+  while (n % 17 !== 5 && n < 362) n += 1;
+  return n;
+}
+
+function fmtNum(value, decimals) {
+  const n = num(value, 0);
+  return Number(n.toFixed(decimals)).toString();
+}
+
+function fmtDuration(seconds) {
+  const s = Math.max(0, num(seconds, 0));
+  if (s < 60) return `${s.toFixed(2)} s`;
+  const m = Math.floor(s / 60);
+  return `${m}:${(s - m * 60).toFixed(1).padStart(4, "0")}`;
+}
+
+/** 0:07 这种播放器时钟 */
+function fmtClock(seconds) {
+  const s = Math.max(0, num(seconds, 0));
+  const m = Math.floor(s / 60);
+  const r = Math.floor(s % 60);
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+function truthy(value) {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value !== 0;
+  const text = String(value).trim().toLowerCase();
+  if (["0", "false", "no", "off", "关", "停用", "否"].includes(text)) return false;
+  if (["1", "true", "yes", "on", "开", "启用", "是"].includes(text)) return true;
+  return true;
+}
+
+/** 和后端 parse_hub_config 同一套规范化逻辑 */
+function normalizeCfg(raw) {
+  let data = {};
+  if (raw && typeof raw === "object") data = raw;
+  else if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") data = parsed;
+    } catch (err) { /* 畸形就按空配置处理 */ }
+  }
+  const slot = (item) => {
+    if (item && typeof item === "object") {
+      return { path: String(item.path || "").trim(), on: item.on === undefined ? true : truthy(item.on) };
+    }
+    if (typeof item === "string") return { path: item.trim(), on: true };
+    return { path: "", on: true };
+  };
+  const images = Array.isArray(data.images) ? data.images : [];
+  const audios = Array.isArray(data.audios) ? data.audios : [];
+  return {
+    images: Array.from({ length: MAX_IMAGES }, (_, i) => slot(images[i])),
+    audios: Array.from({ length: MAX_AUDIOS }, (_, i) => slot(audios[i])),
+    video: slot(data.video),
+  };
+}
+
+function emptyCfg() {
+  return normalizeCfg("");
+}
+
+/* ==================================================================== 图标 */
+
+const ICON = {
+  picture: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15.5l-4.5-4.5L6 20"/></svg>',
+  music: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>',
+  video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="13" height="14" rx="2.5"/><path d="M15.5 10l6-3.5v11l-6-3.5z"/></svg>',
+  ruler: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8l5-5 13 13-5 5z"/><path d="M8 6l1.5 1.5M11 9l1.5 1.5M14 12l1.5 1.5M17 15l1.5 1.5"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>',
+  play: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8.2 5.4v13.2c0 .8 1 1.3 1.6.8l10.1-6.6c.6-.4.6-1.2 0-1.6L9.8 4.6c-.6-.5-1.6 0-1.6.8z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="4" height="14" rx="1.2"/><rect x="13.5" y="5" width="4" height="14" rx="1.2"/></svg>',
+  replay: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5"/><path d="M4 4v4.5h4.5"/></svg>',
+};
+
+/* ==================================================================== 样式 */
+
+function injectStyles() {
+  if (document.getElementById("dk-hub-style")) return;
+  const style = document.createElement("style");
+  style.id = "dk-hub-style";
+  style.textContent = `
+.dk-hub, .dk-hub * { box-sizing: border-box; }
+.dk-hub {
+  --hub-line: rgba(148, 170, 220, 0.15);
+  --hub-line2: rgba(148, 170, 220, 0.3);
+  --hub-txt: #e7edf9;
+  --hub-dim: #94a3c0;
+  --hub-faint: #64738f;
+  --hub-accent: #6ea8ff;
+  --hub-ok: #3ddc97;
+  --hub-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+  position: relative; width: 100%; height: 100%; min-width: 500px;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px 8px;
+  background:
+    radial-gradient(130% 70% at 0% 0%, rgba(80, 120, 255, 0.14), transparent 55%),
+    radial-gradient(120% 60% at 100% 0%, rgba(160, 110, 255, 0.12), transparent 55%),
+    linear-gradient(180deg, #141a27 0%, #0e121b 100%);
+  border: 1px solid rgba(110, 150, 230, 0.22);
+  border-radius: 12px;
+  color: var(--hub-txt);
+  font: 12px/1.35 "Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  overflow: hidden; user-select: none; -webkit-font-smoothing: antialiased;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 10px 30px -18px rgba(0, 0, 0, 0.8);
+}
+.dk-hub::before {
+  content: ""; position: absolute; left: 14px; right: 14px; top: 0; height: 1px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(110, 168, 255, 0.8), rgba(167, 139, 250, 0.8), transparent);
+}
+.dk-hub button { font-family: inherit; }
+
+/* ---------- 顶部状态条 ---------- */
+.hub-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 24px; flex: 0 0 auto; }
+.hub-brand { display: flex; align-items: center; gap: 7px; min-width: 0; white-space: nowrap; }
+.hub-logo {
+  width: 19px; height: 19px; border-radius: 6px; flex: 0 0 auto;
+  background: linear-gradient(135deg, #6ea8ff, #a78bfa);
+  display: inline-flex; align-items: center; justify-content: center;
+  font: 800 10px/1 var(--hub-mono); color: #0b1020;
+  box-shadow: 0 0 12px rgba(110, 168, 255, 0.55);
+}
+.hub-title { font-size: 12.5px; font-weight: 700; letter-spacing: 0.02em; color: #f3f7ff; }
+.hub-sub {
+  font: 600 8px var(--hub-mono); letter-spacing: 0.12em; color: #9db4dd;
+  padding: 2px 5px; border-radius: 4px; background: rgba(110, 168, 255, 0.12);
+  border: 1px solid rgba(110, 168, 255, 0.22);
+}
+.hub-chips { display: flex; align-items: center; gap: 5px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+  border-radius: 999px; background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07); color: var(--hub-dim);
+  font-size: 10px; white-space: nowrap;
+}
+.chip b { color: #eef3ff; font: 600 10.5px var(--hub-mono); font-variant-numeric: tabular-nums; }
+.chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--hub-accent); box-shadow: 0 0 6px currentColor; }
+.chip.c-two .dot { background: #a78bfa; }
+.chip.c-frames .dot { background: #5fd4e8; }
+.chip.c-active .dot { background: var(--hub-ok); }
+
+/* ---------- 卡片通用 ---------- */
+.hub-card {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.018));
+  border: 1px solid var(--hub-line); border-radius: 11px; min-width: 0;
+  padding: 8px 10px 9px;
+}
+.card-h {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  margin-bottom: 6px; font-size: 10px; font-weight: 600; letter-spacing: 0.05em;
+  color: var(--hub-dim); white-space: nowrap;
+}
+.card-h .hd { display: inline-flex; align-items: center; }
+.card-h .ico {
+  width: 6px; height: 6px; border-radius: 2px; margin-right: 5px;
+  background: linear-gradient(135deg, #6ea8ff, #a78bfa); display: inline-block;
+}
+.card-h .en { font: 500 8px var(--hub-mono); letter-spacing: 0.1em; color: var(--hub-faint); }
+
+/* ---------- 参数区 ---------- */
+.hub-params { display: grid; grid-template-columns: 1.16fr 1fr 1fr; gap: 8px; flex: 0 0 auto; }
+.ratio-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.ratio-pill {
+  appearance: none; -webkit-appearance: none; height: 27px; padding: 0 3px;
+  border: 1px solid rgba(255, 255, 255, 0.07); background: rgba(255, 255, 255, 0.028);
+  border-radius: 7px; cursor: pointer; color: var(--hub-dim);
+  display: flex; align-items: center; justify-content: center; gap: 3px;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+.ratio-pill b { font: 600 10.5px var(--hub-mono); color: #c9d6ee; }
+.ratio-pill small { font-size: 8.5px; color: var(--hub-faint); }
+.ratio-pill:hover { border-color: var(--hub-line2); background: rgba(255, 255, 255, 0.055); }
+.ratio-pill.active {
+  border-color: rgba(110, 168, 255, 0.7);
+  background: linear-gradient(135deg, rgba(110, 168, 255, 0.28), rgba(167, 139, 250, 0.2));
+  box-shadow: 0 0 0 1px rgba(110, 168, 255, 0.22), 0 4px 12px -6px rgba(110, 168, 255, 0.55);
+}
+.ratio-pill.active b { color: #fff; }
+.ratio-pill.active small { color: #cfe0ff; }
+.ratio-note { margin-top: 5px; font-size: 9.5px; color: var(--hub-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ratio-note b { color: #b9c9e6; font-weight: 600; }
+
+.hub-field { display: flex; align-items: center; gap: 5px; }
+.hub-field + .hub-field { margin-top: 5px; }
+.hub-field label { flex: 0 0 auto; font-size: 10px; color: var(--hub-faint); }
+.dk-hub input[type="number"], .dk-hub select {
+  width: 100%; min-width: 0; height: 26px; background: #0a0e16;
+  border: 1px solid rgba(148, 170, 220, 0.2); border-radius: 7px;
+  color: #eef3ff; font: 600 12px var(--hub-mono); padding: 0 7px; outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+  appearance: textfield; -webkit-appearance: textfield;
+}
+.dk-hub input[type="number"]::-webkit-outer-spin-button,
+.dk-hub input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.dk-hub input[type="number"]:focus, .dk-hub select:focus {
+  border-color: rgba(110, 168, 255, 0.75); box-shadow: 0 0 0 2px rgba(110, 168, 255, 0.18);
+}
+.dk-hub select { cursor: pointer; padding-right: 2px; font-size: 11px; }
+.dk-hub select option { background: #0d1220; color: #e7edf9; }
+.unit { font-size: 9.5px; color: var(--hub-faint); flex: 0 0 auto; }
+.readout { display: flex; align-items: baseline; gap: 5px; margin-top: 6px; white-space: nowrap; overflow: hidden; }
+.readout b { font: 700 15px/1 var(--hub-mono); letter-spacing: 0; color: #f4f8ff; font-variant-numeric: tabular-nums; }
+.readout small { font: 500 9.5px var(--hub-mono); color: var(--hub-dim); overflow: hidden; text-overflow: ellipsis; }
+.card-two .readout b { color: #d6c6ff; }
+.card-two .card-h .ico { background: linear-gradient(135deg, #a78bfa, #f07fd2); }
+
+/* ---------- 短边 / 时长 ---------- */
+.hub-mini { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 0 0 auto; }
+.mini-card { display: flex; align-items: center; gap: 7px; padding: 6px 10px; min-width: 0; }
+.mini-card .card-ico {
+  width: 24px; height: 24px; flex: 0 0 auto; border-radius: 7px;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(110, 168, 255, 0.12); color: #8fb8ff;
+}
+.mini-card .card-ico.mint { background: rgba(61, 220, 151, 0.12); color: #7fe9c1; }
+.mini-card .card-ico svg { width: 13px; height: 13px; }
+.mini-card label { font-size: 10px; color: var(--hub-dim); white-space: nowrap; flex: 0 0 auto; }
+.mini-card input[type="number"] { width: 56px; height: 25px; text-align: center; padding: 0 4px; flex: 0 0 auto; }
+.mini-read { flex: 1 1 auto; min-width: 0; text-align: right; line-height: 1.25; white-space: nowrap; overflow: hidden; }
+.mini-read b { display: block; font: 700 11px var(--hub-mono); color: #eef4ff; overflow: hidden; text-overflow: ellipsis; }
+.mini-read small { display: block; font: 500 8.5px var(--hub-mono); color: var(--hub-faint); overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- 提示词 ---------- */
+.hub-prompt-card { padding: 8px 10px 10px; flex: 0 0 auto; }
+.hub-prompt-card .card-h { margin-bottom: 5px; }
+.hub-count { font: 500 9.5px var(--hub-mono); color: var(--hub-faint); }
+.hub-textarea {
+  display: block; width: 100%; height: 90px; resize: none; background: #0a0e16;
+  border: 1px solid rgba(148, 170, 220, 0.2); border-radius: 9px; padding: 7px 9px;
+  color: #dce7fb; font: 12px/1.55 var(--hub-mono); outline: none; overflow-y: auto;
+  user-select: text; transition: border-color 0.15s, box-shadow 0.15s;
+}
+.hub-textarea::placeholder { color: #4d5b75; }
+.hub-textarea:focus { border-color: rgba(110, 168, 255, 0.7); box-shadow: 0 0 0 2px rgba(110, 168, 255, 0.16); }
+.hub-textarea::-webkit-scrollbar { width: 8px; }
+.hub-textarea::-webkit-scrollbar-thumb { background: rgba(148, 170, 220, 0.25); border-radius: 4px; border: 2px solid #0a0e16; }
+
+/* ---------- 区块标题 ---------- */
+.hub-sec { flex: 0 0 auto; min-width: 0; }
+.sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 2px 6px; height: 20px; }
+.sec-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sec-title { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.03em; color: #dbe4f6; white-space: nowrap; }
+.sec-dot { width: 8px; height: 8px; border-radius: 3px; background: linear-gradient(135deg, #6ea8ff, #a78bfa); flex: 0 0 auto; }
+.sec-dot.d-aud { background: linear-gradient(135deg, #3ddc97, #5fd4e8); }
+.sec-dot.d-vid { background: linear-gradient(135deg, #f0b45c, #ff86a8); }
+.sec-count {
+  font: 600 9.5px var(--hub-mono); color: var(--hub-dim); background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.07); padding: 1px 7px; border-radius: 999px; white-space: nowrap;
+}
+.sec-count.on { color: #8ff0c4; border-color: rgba(61, 220, 151, 0.3); background: rgba(61, 220, 151, 0.1); }
+.sec-count.warn { color: #ffcf9b; border-color: rgba(240, 180, 92, 0.35); background: rgba(240, 180, 92, 0.1); }
+
+/* ---------- 遮罩 / 标签 / 开关 ---------- */
+.tag {
+  position: absolute; left: 6px; top: 6px; z-index: 5; padding: 1px 6px; border-radius: 5px;
+  background: rgba(6, 9, 15, 0.72); border: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(4px); font: 600 9px/1.5 var(--hub-mono); color: #c7d8f6;
+  letter-spacing: 0.02em; pointer-events: none;
+}
+.sw {
+  position: absolute; z-index: 6; top: 6px; right: 6px; width: 30px; height: 16px;
+  border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(12, 16, 25, 0.82); cursor: pointer; padding: 0;
+  transition: background 0.18s, border-color 0.18s, box-shadow 0.18s; flex: 0 0 auto;
+}
+.sw::after {
+  content: ""; position: absolute; top: 1.5px; left: 2px; width: 11px; height: 11px;
+  border-radius: 50%; background: #8493ad; transition: transform 0.18s ease, background 0.18s;
+}
+.sw.on { background: linear-gradient(90deg, #27b982, #3ddc97); border-color: rgba(61, 220, 151, 0.65); box-shadow: 0 0 10px -2px rgba(61, 220, 151, 0.5); }
+.sw.on::after { transform: translateX(13px); background: #fff; }
+.sw:hover { border-color: rgba(255, 255, 255, 0.42); }
+.sw:disabled { opacity: 0.28; cursor: default; box-shadow: none; }
+.sw:disabled:hover { border-color: rgba(255, 255, 255, 0.16); }
+.sw.static { position: relative; top: auto; right: auto; }
+.veil {
+  position: absolute; inset: 0; display: none; flex-direction: column; align-items: center;
+  justify-content: center; gap: 3px; padding: 0 6px; text-align: center; z-index: 2;
+  background: rgba(7, 10, 17, 0.66); color: #c9d6ee; font-size: 10px; pointer-events: none;
+}
+.veil svg { width: 16px; height: 16px; opacity: 0.9; }
+.veil small { font-size: 8.5px; color: var(--hub-faint); }
+
+/* ---------- 参考图 9 槽 ---------- */
+.img-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.img-slot {
+  position: relative; display: flex; flex-direction: column; border-radius: 10px;
+  border: 1px solid rgba(148, 170, 220, 0.16);
+  background: linear-gradient(180deg, #171d2a 0%, #111621 100%);
+  overflow: hidden; transition: border-color 0.16s, box-shadow 0.16s;
+}
+.img-slot:hover { border-color: rgba(110, 168, 255, 0.48); box-shadow: 0 6px 20px -10px rgba(110, 168, 255, 0.5); }
+.img-slot.off:hover { border-color: rgba(255, 255, 255, 0.25); box-shadow: none; }
+.thumb { position: relative; height: 96px; background: #090c13; overflow: hidden; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.thumb-img { width: 100%; height: 100%; object-fit: cover; display: none; }
+.img-slot.has:not(.img-broken) .thumb-img { display: block; }
+.img-slot.off .thumb-img { filter: grayscale(1) brightness(0.6); }
+.thumb-empty {
+  display: none; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  width: 100%; height: 100%; color: var(--hub-faint);
+  background-image: radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px); background-size: 11px 11px;
+}
+.img-slot:not(.has) .thumb-empty { display: flex; }
+.thumb-empty .plus {
+  width: 24px; height: 24px; border-radius: 8px; border: 1px dashed rgba(148, 170, 220, 0.4);
+  display: flex; align-items: center; justify-content: center; font: 300 16px/1 var(--hub-mono);
+  color: #8ea6cc; background: rgba(110, 168, 255, 0.06); transition: all 0.15s;
+}
+.thumb-empty span { font-size: 9.5px; letter-spacing: 0.04em; }
+.img-slot:not(.has):hover .thumb-empty .plus { border-color: #6ea8ff; color: #cfe2ff; background: rgba(110, 168, 255, 0.14); }
+.img-slot.off .thumb-empty .plus { opacity: 0.45; }
+.veil.broken { background: rgba(7, 10, 17, 0.85); }
+.img-slot.img-broken .veil.broken, .vid-slot.img-broken .veil.broken { display: flex; }
+.vid-slot.img-broken .vid-thumb video { display: none !important; }
+.img-slot.off.has .veil.off, .vid-slot.off.has .veil.off { display: flex; }
+.img-meta { display: flex; align-items: center; gap: 4px; padding: 5px 6px 6px 8px; min-height: 36px; }
+.meta-txt { flex: 1 1 auto; min-width: 0; }
+.name { font-size: 10.5px; font-weight: 600; line-height: 1.25; color: #cfdaee; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dims { font: 500 9px var(--hub-mono); line-height: 1.3; margin-top: 1px; color: var(--hub-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.img-slot.has .dims { color: #8fa8d0; }
+.img-slot:not(.has) .name { color: var(--hub-faint); font-weight: 500; }
+.x {
+  appearance: none; -webkit-appearance: none; flex: 0 0 auto; width: 18px; height: 18px; padding: 0;
+  border: 0; border-radius: 5px; background: transparent; color: var(--hub-faint); cursor: pointer;
+  font: 600 12px/1 var(--hub-mono); display: none; align-items: center; justify-content: center;
+  transition: background 0.15s, color 0.15s;
+}
+.img-slot.has .x, .aud-slot.has .x, .vid-slot.has .x { display: inline-flex; }
+.x:hover { background: rgba(255, 90, 110, 0.2); color: #ff9cad; }
+
+/* ---------- 音频 / 视频 ---------- */
+.hub-media { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 0 0 auto; min-width: 0; }
+.media-col { min-width: 0; }
+.aud-list { display: flex; flex-direction: column; gap: 5px; }
+.aud-slot {
+  display: flex; align-items: center; gap: 7px; min-height: 45px; padding: 4px 6px 4px 7px;
+  border-radius: 9px; border: 1px solid rgba(148, 170, 220, 0.14);
+  background: linear-gradient(180deg, #171d2a, #111621); cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.aud-slot:hover { border-color: rgba(61, 220, 151, 0.45); }
+.aud-slot.off { border-color: rgba(255, 255, 255, 0.07); }
+.aud-slot.playing {
+  border-color: rgba(61, 220, 151, 0.62);
+  box-shadow: 0 0 0 1px rgba(61, 220, 151, 0.14), 0 8px 22px -14px rgba(61, 220, 151, 0.65);
+}
+.aud-ico {
+  appearance: none; -webkit-appearance: none; padding: 0; cursor: pointer;
+  flex: 0 0 auto; width: 28px; height: 28px; border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(135deg, rgba(61, 220, 151, 0.2), rgba(95, 212, 232, 0.14));
+  border: 1px solid rgba(61, 220, 151, 0.25); color: #7fe9c1;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.aud-ico:hover { border-color: rgba(61, 220, 151, 0.58); color: #d9fff2; }
+.aud-ico svg { width: 14px; height: 14px; }
+.aud-slot.playing .aud-ico {
+  background: linear-gradient(135deg, rgba(61, 220, 151, 0.38), rgba(95, 212, 232, 0.24));
+  border-color: rgba(61, 220, 151, 0.7); color: #effff8;
+}
+.aud-slot.off .aud-ico, .aud-slot.off .aud-main { opacity: 0.45; }
+.aud-main { flex: 1 1 auto; min-width: 0; }
+.aud-name { font-size: 10.5px; font-weight: 600; line-height: 1.25; color: #cfdaee; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aud-slot:not(.has) .aud-name { color: var(--hub-faint); font-weight: 500; }
+.aud-line { display: flex; align-items: center; gap: 5px; margin-top: 1px; min-width: 0; }
+.aud-meta { flex: 1 1 auto; min-width: 0; font: 500 9px var(--hub-mono); color: var(--hub-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aud-slot.has .aud-meta { color: #8fa8d0; }
+.aud-wave { position: relative; flex: 0 0 auto; display: none; width: 52px; height: 14px; color: #55d8b0; opacity: 0.88; line-height: 0; }
+.aud-slot.has .aud-wave { display: block; }
+.aud-wave svg { display: block; }
+.aud-wave-prog {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 0%; pointer-events: none;
+  background: rgba(255, 255, 255, 0.16); border-right: 1.5px solid #b7ffe2;
+}
+
+.vid-slot {
+  position: relative; border-radius: 10px; border: 1px solid rgba(148, 170, 220, 0.16);
+  background: linear-gradient(180deg, #171d2a, #111621); overflow: hidden;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.vid-slot:hover { border-color: rgba(240, 180, 92, 0.45); }
+.vid-slot.playing {
+  border-color: rgba(240, 180, 92, 0.62);
+  box-shadow: 0 0 0 1px rgba(240, 180, 92, 0.14), 0 8px 22px -14px rgba(240, 180, 92, 0.55);
+}
+.vid-thumb { position: relative; height: 96px; background: #090c13; cursor: pointer; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.vid-thumb video { width: 100%; height: 100%; object-fit: cover; display: none; pointer-events: none; }
+.vid-slot.has .vid-thumb video { display: block; }
+.vid-slot.off .vid-thumb video { filter: grayscale(1) brightness(0.6); }
+.vid-thumb .tag { top: 6px; }
+.vid-play {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 4;
+  width: 34px; height: 34px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.34);
+  background: rgba(8, 11, 18, 0.62); color: #fff; display: none; align-items: center; justify-content: center;
+  pointer-events: none; backdrop-filter: blur(4px); box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.8);
+  transition: opacity 0.16s, background 0.16s;
+}
+.vid-play svg { width: 16px; height: 16px; }
+.vid-slot.has .vid-play { display: flex; }
+.vid-slot.playing .vid-play { opacity: 0; }
+.vid-slot.playing .vid-thumb:hover .vid-play { opacity: 1; background: rgba(8, 11, 18, 0.74); }
+.vid-slot.off .vid-play { opacity: 0.55; }
+.vid-prog {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 3px; z-index: 3;
+  background: rgba(0, 0, 0, 0.38); display: none; pointer-events: none;
+}
+.vid-slot.has .vid-prog { display: block; }
+.vid-prog i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, #f0b45c, #ff86a8); }
+.vid-time {
+  position: absolute; left: 7px; bottom: 6px; z-index: 4; display: none; padding: 1px 5px;
+  border-radius: 4px; background: rgba(6, 9, 15, 0.72); font: 600 8.5px var(--hub-mono);
+  color: #f1f5ff; pointer-events: none;
+}
+.vid-slot.has .vid-time { display: block; }
+.vid-empty {
+  display: none; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  width: 100%; height: 100%; color: var(--hub-faint);
+  background-image: radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px); background-size: 11px 11px;
+}
+.vid-slot:not(.has) .vid-empty { display: flex; }
+.vid-empty .plus {
+  width: 24px; height: 24px; border-radius: 8px; border: 1px dashed rgba(148, 170, 220, 0.4);
+  display: flex; align-items: center; justify-content: center; color: #8ea6cc;
+  background: rgba(240, 180, 92, 0.07);
+}
+.vid-empty svg { width: 13px; height: 13px; }
+.vid-empty span { font-size: 9.5px; letter-spacing: 0.04em; }
+.vid-slot:not(.has):hover .vid-empty .plus { border-color: #f0b45c; color: #ffd9a3; background: rgba(240, 180, 92, 0.14); }
+.vid-replace {
+  position: absolute; right: 6px; bottom: 6px; z-index: 5; display: none; height: 20px; padding: 0 7px;
+  border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(8, 11, 18, 0.72);
+  color: #dbe6fa; font-size: 9.5px; cursor: pointer; backdrop-filter: blur(4px);
+}
+.vid-slot.has .vid-replace { display: inline-flex; align-items: center; }
+.vid-slot.has .vid-thumb video { transition: filter 0.15s; }
+.vid-slot.has .vid-thumb:hover video { filter: brightness(0.74); }
+.vid-slot.playing .vid-thumb:hover video { filter: none; }
+.vid-slot.off .vid-thumb:hover video { filter: grayscale(1) brightness(0.55); }
+.vid-meta { display: flex; align-items: center; gap: 4px; padding: 5px 6px 6px 8px; min-height: 46px; }
+.vid-txt { flex: 1 1 auto; min-width: 0; }
+.vid-ref { display: none; font: 500 9px var(--hub-mono); line-height: 1.3; margin-top: 1px; color: #9fb2d2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vid-slot.has .vid-ref { display: block; }
+
+/* ---------- 底部状态提示 ---------- */
+.hub-flash {
+  flex: 0 0 auto; height: 15px; display: flex; align-items: center; gap: 6px;
+  font: 500 9.5px var(--hub-mono); color: var(--hub-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.hub-flash.ok { color: #84e6bd; }
+.hub-flash.err { color: #ff9cab; }
+.hub-flash .fdot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: 0.85; flex: 0 0 auto; }
+`;
+  document.head.appendChild(style);
+}
+
+/* ==================================================================== 面板 */
+
+class H3RefHubPanel {
+  constructor(node, mount) {
+    this.node = node;
+    this.mount = mount;
+    this.cfg = emptyCfg();
+    this.meta = new Map();      // "img:path" | "aud:path" | "vid:path" → 元数据
+    this.pending = new Set();   // 正在请求的 key
+    this.busy = { image: false, audio: false, video: false };
+    this.videoFailed = "";
+    this.execStatus = "";
+    this.flashTimer = 0;
+    this.audioEl = null;
+    this.audioUrl = "";
+    this.playingAudio = -1;
+    this.ui = {};
+    injectStyles();
+    this.build();
+    this.mount.appendChild(this.root);
+    this.bind();
+  }
+
+  /* ---------------- 隐藏 widget 读写 ---------------- */
+
+  widget(name) {
+    return (this.node.widgets || []).find((w) => w.name === name) || null;
+  }
+
+  getParam(name, fallback) {
+    const w = this.widget(name);
+    if (!w || w.value === undefined || w.value === null) return fallback;
+    return w.value;
+  }
+
+  writeWidget(name, value) {
+    const w = this.widget(name);
+    if (!w) return;
+    if (w.value === value) return;
+    w.value = value;
+    this.node.setDirtyCanvas?.(true, true);
+  }
+
+  commitConfig() {
+    this.writeWidget("配置数据", JSON.stringify({
+      images: this.cfg.images.map((s) => ({ path: s.path, on: !!s.on })),
+      audios: this.cfg.audios.map((s) => ({ path: s.path, on: !!s.on })),
+      video: { path: this.cfg.video.path, on: !!this.cfg.video.on },
+    }));
+  }
+
+  idxLabel(kind, i) {
+    if (kind === "image") return `参考图 ${i + 1}`;
+    if (kind === "audio") return `音频 ${i + 1}`;
+    return "参考视频";
+  }
+
+  /* ---------------- 搭 DOM ---------------- */
+
+  build() {
+    const root = el("div", "dk-hub");
+    this.root = root;
+
+    // --- 顶部状态条 ---
+    const top = el("div", "hub-top");
+    const brand = el("div", "hub-brand");
+    brand.append(el("span", "hub-logo", "H3"), el("span", "hub-title", "全能参考聚合"), el("span", "hub-sub", "REF HUB"));
+    const chips = el("div", "hub-chips");
+    const mkChip = (cls) => {
+      const c = el("span", "chip " + cls);
+      const dot = el("i", "dot");
+      const txt = el("span");
+      c.append(dot, txt);
+      chips.appendChild(c);
+      return c;
+    };
+    this.ui.chipOne = mkChip("c-one");
+    this.ui.chipTwo = mkChip("c-two");
+    this.ui.chipFrames = mkChip("c-frames");
+    this.ui.chipActive = mkChip("c-active");
+    top.append(brand, chips);
+
+    // --- 参数区：比例 / 一采 / 二采 ---
+    const params = el("div", "hub-params");
+
+    const ratioCard = el("section", "hub-card card-ratio");
+    const ratioHead = el("div", "card-h");
+    ratioHead.append(el("span", "hd"), el("span", "en", "RATIO"));
+    ratioHead.firstChild.append(el("i", "ico"), document.createTextNode("画面比例"));
+    const ratioGrid = el("div", "ratio-grid");
+    this.ui.ratioBtns = [];
+    for (const item of RATIO_BUTTONS) {
+      const btn = el("button", "ratio-pill");
+      btn.type = "button";
+      btn.dataset.key = item.key;
+      btn.append(el("b", "", item.key), el("small", "", item.sub));
+      btn.addEventListener("click", () => this.setRatio(item.key));
+      ratioGrid.appendChild(btn);
+      this.ui.ratioBtns.push(btn);
+    }
+    const ratioNote = el("div", "ratio-note");
+    ratioCard.append(ratioHead, ratioGrid, ratioNote);
+    this.ui.ratioNote = ratioNote;
+
+    const oneCard = el("section", "hub-card card-one");
+    const oneHead = el("div", "card-h");
+    const oneHd = el("span", "hd");
+    oneHd.append(el("i", "ico"), document.createTextNode("一采分辨率"));
+    oneHead.append(oneHd, el("span", "en", "PASS 1"));
+    const mpField = el("div", "hub-field");
+    const mpInput = el("input");
+    mpInput.type = "number"; mpInput.step = "0.01"; mpInput.min = "0.05"; mpInput.max = "16";
+    const mpUnit = el("span", "unit", "MP");
+    mpField.append(el("label", "", "像素"), mpInput, mpUnit);
+    const multField = el("div", "hub-field");
+    const multSel = el("select");
+    for (const m of MULTIPLE_OPTIONS) {
+      const opt = el("option", "", String(m) + " px");
+      opt.value = String(m);
+      multSel.appendChild(opt);
+    }
+    multField.append(el("label", "", "对齐"), multSel);
+    const oneOut = el("div", "readout");
+    const oneOutTxt = el("b", "", "—");
+    const oneOutSub = el("small", "", "");
+    oneOut.append(oneOutTxt, oneOutSub);
+    oneCard.append(oneHead, mpField, multField, oneOut);
+    this.ui.mp1 = mpInput;
+    this.ui.mult = multSel;
+    this.ui.oneOut = oneOutTxt;
+    this.ui.oneSub = oneOutSub;
+
+    const twoCard = el("section", "hub-card card-two");
+    const twoHead = el("div", "card-h");
+    const twoHd = el("span", "hd");
+    twoHd.append(el("i", "ico"), document.createTextNode("成片输出像素"));
+    twoHead.append(twoHd, el("span", "en", "PASS 2"));
+    const twoField = el("div", "hub-field");
+    const mp2Input = el("input");
+    mp2Input.type = "number"; mp2Input.step = "0.01"; mp2Input.min = "0"; mp2Input.max = "16";
+    twoField.append(el("label", "", "目标"), mp2Input, el("span", "unit", "MP"));
+    const twoOut = el("div", "readout");
+    const twoOutTxt = el("b", "", "—");
+    const twoOutSub = el("small", "", "");
+    twoOut.append(twoOutTxt, twoOutSub);
+    twoCard.append(twoHead, twoField, twoOut);
+    this.ui.mp2 = mp2Input;
+    this.ui.twoOut = twoOutTxt;
+    this.ui.twoSub = twoOutSub;
+
+    params.append(ratioCard, oneCard, twoCard);
+
+    // --- 短边 / 时长 ---
+    const mini = el("div", "hub-mini");
+
+    const shortCard = el("section", "hub-card mini-card");
+    const shortIco = el("span", "card-ico");
+    shortIco.innerHTML = ICON.ruler;
+    const shortInput = el("input");
+    shortInput.type = "number"; shortInput.step = "32"; shortInput.min = "0"; shortInput.max = "8192";
+    const shortRead = el("div", "mini-read");
+    const shortReadB = el("b", "", "长边等比");
+    const shortReadS = el("small", "", "会放大也会缩小");
+    shortRead.append(shortReadB, shortReadS);
+    shortCard.title = "按短边把参考图缩放（支持外部接线图）；设 0 则不缩放";
+    shortCard.append(shortIco, el("label", "", "参考图短边"), shortInput, el("span", "unit", "px"), shortRead);
+    this.ui.shortEdge = shortInput;
+    this.ui.shortReadB = shortReadB;
+    this.ui.shortReadSub = shortReadS;
+
+    const durCard = el("section", "hub-card mini-card");
+    const durIco = el("span", "card-ico mint");
+    durIco.innerHTML = ICON.clock;
+    const durInput = el("input");
+    durInput.type = "number"; durInput.step = "0.05"; durInput.min = "0.2"; durInput.max = "150";
+    const durRead = el("div", "mini-read");
+    const durReadB = el("b", "", "—");
+    const durReadS = el("small", "", "");
+    durRead.append(durReadB, durReadS);
+    durRead.title = "按 24fps 取整再抬到 17k+5 帧（上限 3600 帧）";
+    durCard.title = "按 24fps 取整再抬到 17k+5 帧（上限 3600 帧）";
+    durCard.append(durIco, el("label", "", "视频时长"), durInput, el("span", "unit", "s"), durRead);
+    this.ui.seconds = durInput;
+    this.ui.durOut = durReadB;
+    this.ui.durSub = durReadS;
+
+    mini.append(shortCard, durCard);
+
+    // --- 提示词 ---
+    const promptCard = el("section", "hub-card hub-prompt-card");
+    const promptHead = el("div", "card-h");
+    const promptHd = el("span", "hd");
+    promptHd.append(el("i", "ico"), document.createTextNode("提示词"));
+    const promptCount = el("span", "hub-count", "0 字");
+    promptHead.append(promptHd, promptCount);
+    const textarea = el("textarea", "hub-textarea");
+    textarea.spellcheck = false;
+    textarea.placeholder = "输入提示词…  参考位用 <Picture 1> / <Video 1> / <Audio 1>，按启用顺序编号";
+    promptCard.append(promptHead, textarea);
+    this.ui.prompt = textarea;
+    this.ui.promptCount = promptCount;
+
+    // --- 参考图 9 槽 ---
+    const imgSec = el("section", "hub-sec");
+    const imgHead = el("div", "sec-head");
+    const imgLeft = el("div", "sec-left");
+    imgLeft.append(el("span", "sec-dot"), el("span", "sec-title", "参考图"), (this.ui.imgCount = el("span", "sec-count", "0 / 9 启用")));
+    imgHead.append(imgLeft);
+    const imgGrid = el("div", "img-grid");
+    this.ui.imgTiles = [];
+    for (let i = 0; i < MAX_IMAGES; i += 1) {
+      const tile = this.buildImageTile(i);
+      imgGrid.appendChild(tile.root);
+      this.ui.imgTiles.push(tile);
+    }
+    imgSec.append(imgHead, imgGrid);
+
+    // --- 参考音频 3 槽 + 参考视频 1 槽 ---
+    const media = el("div", "hub-media");
+
+    const audCol = el("div", "media-col");
+    const audHead = el("div", "sec-head");
+    const audLeft = el("div", "sec-left");
+    audLeft.append(el("span", "sec-dot d-aud"), el("span", "sec-title", "参考音频"), (this.ui.audCount = el("span", "sec-count", "0 / 3 启用")));
+    audHead.append(audLeft);
+    const audList = el("div", "aud-list");
+    this.ui.audTiles = [];
+    for (let i = 0; i < MAX_AUDIOS; i += 1) {
+      const tile = this.buildAudioTile(i);
+      audList.appendChild(tile.root);
+      this.ui.audTiles.push(tile);
+    }
+    audCol.append(audHead, audList);
+
+    const vidCol = el("div", "media-col");
+    const vidHead = el("div", "sec-head");
+    const vidLeft = el("div", "sec-left");
+    vidLeft.append(el("span", "sec-dot d-vid"), el("span", "sec-title", "参考视频"));
+    vidHead.append(vidLeft, (this.ui.vidCount = el("span", "sec-count", "未选")));
+    const vidTile = this.buildVideoTile();
+    vidCol.append(vidHead, vidTile.root);
+    this.ui.vidTile = vidTile;
+
+    media.append(audCol, vidCol);
+
+    // --- 底部状态行 ---
+    const flash = el("div", "hub-flash");
+    const fdot = el("span", "fdot");
+    const ftxt = el("span", "ftxt", "就绪 · 点槽位选素材；音频可试听、视频可试看");
+    flash.append(fdot, ftxt);
+    this.ui.flash = flash;
+    this.ui.flashTxt = ftxt;
+
+    root.append(top, params, mini, promptCard, imgSec, media, flash);
+  }
+
+  buildImageTile(i) {
+    const root = el("div", "img-slot");
+    const thumb = el("div", "thumb");
+    const img = el("img", "thumb-img");
+    img.alt = "";
+    img.draggable = false;
+    const empty = el("div", "thumb-empty");
+    const plus = el("span", "plus", "+");
+    const emptyTxt = el("span", "", "点击选图");
+    empty.append(plus, emptyTxt);
+    const tag = el("span", "tag", `参考图 ${i + 1}`);
+    const sw = el("button", "sw");
+    sw.type = "button";
+    sw.disabled = true;
+    const brokenVeil = el("div", "veil broken");
+    brokenVeil.innerHTML = `${ICON.picture}<span>文件读取失败</span>`;
+    const offVeil = el("div", "veil off");
+    offVeil.innerHTML = `<span>已停用</span><small>输出 None</small>`;
+    thumb.append(img, empty, brokenVeil, offVeil, tag, sw);
+
+    const meta = el("div", "img-meta");
+    const metaTxt = el("div", "meta-txt");
+    const name = el("div", "name", "未选择");
+    const dims = el("div", "dims", "点击选图");
+    metaTxt.append(name, dims);
+    const x = el("button", "x", "×");
+    x.type = "button";
+    x.title = "移除这张参考图";
+    meta.append(metaTxt, x);
+
+    root.append(thumb, meta);
+    const tile = { root, thumb, img, empty, emptyTxt, tag, sw, name, dims, x, brokenVeil };
+
+    // 事件
+    sw.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.toggleImage(i);
+    });
+    x.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.clearImage(i);
+    });
+    thumb.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.pickImage(i);
+    });
+    img.addEventListener("error", () => {
+      tile.root.classList.add("img-broken");
+    });
+    sw.title = "先选图再启用";
+    return tile;
+  }
+
+  buildAudioTile(i) {
+    const root = el("div", "aud-slot");
+    const ico = el("button", "aud-ico");
+    ico.type = "button";
+    ico.innerHTML = ICON.music;
+    const main = el("div", "aud-main");
+    const name = el("div", "aud-name", "点击选择音频");
+    const line = el("div", "aud-line");
+    const meta = el("span", "aud-meta", "wav / mp3 / flac / m4a");
+    const wave = el("span", "aud-wave");
+    const waveSvg = el("span", "aud-wave-svg");
+    const prog = el("i", "aud-wave-prog");
+    wave.append(waveSvg, prog);
+    line.append(meta, wave);
+    main.append(name, line);
+    const sw = el("button", "sw static");
+    sw.type = "button";
+    sw.disabled = true;
+    const x = el("button", "x", "×");
+    x.type = "button";
+    x.title = "移除这条参考音频";
+    root.append(ico, main, sw, x);
+    const tile = { root, ico, name, meta, wave, waveSvg, prog, sw, x };
+
+    ico.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (this.cfg.audios[i]?.path) this.toggleAudioPlay(i);
+      else this.pickAudio(i);
+    });
+    sw.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.toggleAudio(i);
+    });
+    x.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.clearAudio(i);
+    });
+    root.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.pickAudio(i);
+    });
+    root.title = "点击选择 / 更换音频；左侧按钮可试听";
+    sw.title = "先选音频再启用";
+    return tile;
+  }
+
+  buildVideoTile() {
+    const root = el("div", "vid-slot");
+    const thumb = el("div", "vid-thumb");
+    const video = document.createElement("video");
+    video.muted = false; video.loop = false; video.playsInline = true; video.preload = "metadata";
+    video.setAttribute("playsinline", "");
+    const empty = el("div", "vid-empty");
+    const emptyIco = el("span", "plus");
+    emptyIco.innerHTML = ICON.video;
+    const emptyTxt = el("span", "", "点击选择参考视频");
+    empty.append(emptyIco, emptyTxt);
+    const tag = el("span", "tag", "参考视频");
+    const sw = el("button", "sw");
+    sw.type = "button";
+    sw.disabled = true;
+    const brokenVeil = el("div", "veil broken");
+    brokenVeil.innerHTML = `${ICON.video}<span>文件读取失败</span>`;
+    const offVeil = el("div", "veil off");
+    offVeil.innerHTML = `<span>已停用</span><small>输出 None</small>`;
+    const play = el("button", "vid-play");
+    play.type = "button";
+    play.tabIndex = -1;
+    play.innerHTML = ICON.play;
+    play.title = "试看 / 暂停";
+    const prog = el("div", "vid-prog");
+    const progFill = el("i");
+    prog.append(progFill);
+    const time = el("span", "vid-time", "");
+    const replaceBtn = el("button", "vid-replace", "更换视频");
+    replaceBtn.type = "button";
+    thumb.append(video, empty, brokenVeil, offVeil, tag, sw, replaceBtn, play, prog, time);
+
+    const meta = el("div", "vid-meta");
+    const metaTxt = el("div", "vid-txt");
+    const name = el("div", "name", "未选择");
+    const dims = el("div", "dims", "点击选视频 · 按 24fps 解码");
+    const ref = el("div", "vid-ref");
+    metaTxt.append(name, dims, ref);
+    const x = el("button", "x", "×");
+    x.type = "button";
+    x.title = "移除参考视频";
+    meta.append(metaTxt, x);
+    root.append(thumb, meta);
+    const tile = { root, thumb, video, empty, tag, sw, name, dims, ref, x, replaceBtn, brokenVeil, play, prog, progFill, time };
+
+    sw.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.toggleVideo();
+    });
+    x.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.clearVideo();
+    });
+    replaceBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.pickVideo();
+    });
+    thumb.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!this.cfg.video.path || this.videoFailed === this.cfg.video.path) {
+        if (this.videoFailed === this.cfg.video.path) this.renderVideo();
+        else this.pickVideo();
+        return;
+      }
+      this.toggleVideoPlay();
+    });
+    video.addEventListener("play", () => {
+      tile.root.classList.add("playing");
+      this.updateVideoControls();
+    });
+    video.addEventListener("pause", () => {
+      tile.root.classList.remove("playing");
+      this.updateVideoControls();
+    });
+    video.addEventListener("ended", () => {
+      tile.root.classList.remove("playing");
+      this.updateVideoControls();
+    });
+    video.addEventListener("timeupdate", () => this.updateVideoControls());
+    video.addEventListener("loadedmetadata", () => this.updateVideoControls());
+    video.addEventListener("error", () => {
+      const p = this.cfg.video.path;
+      if (!p) return;
+      this.videoFailed = p;
+      tile.root.classList.remove("playing");
+      tile.root.classList.add("img-broken");
+      this.updateVideoControls();
+    });
+    sw.title = "先选视频再启用";
+    return tile;
+  }
+
+  /* ---------------- 事件绑定 ---------------- */
+
+  bind() {
+    const stop = (e) => e.stopPropagation();
+    this.root.addEventListener("pointerdown", stop);
+    this.root.addEventListener("mousedown", stop);
+    this.root.addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
+    this.root.addEventListener("dblclick", stop);
+    this.root.addEventListener("contextmenu", stop);
+    this.root.addEventListener("keydown", stop);
+
+    this.bindNumber(this.ui.mp1, "一采像素", { min: 0.05, max: 16, decimals: 2, fallback: DEFAULT_ONE_MP });
+    this.bindNumber(this.ui.mp2, "二采像素", { min: 0, max: 16, decimals: 2, fallback: DEFAULT_TWO_MP });
+    this.bindNumber(this.ui.shortEdge, "参考短边", { min: 0, max: 8192, decimals: 0, fallback: DEFAULT_SHORT_EDGE });
+    this.bindNumber(this.ui.seconds, "视频时长", { min: 0.2, max: 150, decimals: 2, fallback: DEFAULT_SECONDS });
+
+    this.ui.mult.addEventListener("change", () => {
+      const v = Math.round(num(this.ui.mult.value, DEFAULT_MULTIPLE));
+      this.writeWidget("对齐倍数", v);
+      this.updateComputed();
+    });
+
+    this.ui.shortEdge.addEventListener("input", () => {
+      // 短边输入时即时更新每个已选图的「缩后尺寸」
+      this.updateComputed();
+    });
+    this.ui.seconds.addEventListener("input", () => this.updateComputed());
+
+    this.ui.prompt.addEventListener("input", () => {
+      const value = this.ui.prompt.value;
+      this.writeWidget("提示词", value);
+      this.ui.promptCount.textContent = `${value.length} 字`;
+    });
+  }
+
+  bindNumber(input, widgetName, opts) {
+    const apply = (commit) => {
+      let v = Number(input.value);
+      if (!Number.isFinite(v) || input.value.trim() === "") {
+        if (commit) {
+          v = num(this.getParam(widgetName, opts.fallback), opts.fallback);
+          input.value = fmtNum(v, opts.decimals);
+        }
+        return;
+      }
+      if (!commit && (v < opts.min || v > opts.max)) return;  // 打字中间态（如 "0."）先不钳
+      if (commit) {
+        v = clamp(v, opts.min, opts.max);
+        if (opts.decimals === 0) v = Math.round(v);
+        else v = Number(v.toFixed(opts.decimals));
+        input.value = fmtNum(v, opts.decimals);
+      }
+      this.writeWidget(widgetName, v);
+      this.updateComputed();
+    };
+    input.addEventListener("input", () => apply(false));
+    input.addEventListener("change", () => apply(true));
+    input.addEventListener("blur", () => apply(true));
+  }
+
+  /* ---------------- 参数交互 ---------------- */
+
+  setRatio(key) {
+    if (!ASPECT[key]) return;
+    this.writeWidget("画面比例", key);
+    this.updateComputed();
+  }
+
+  syncParamInputs() {
+    const ratio = String(this.getParam("画面比例", DEFAULT_RATIO) || DEFAULT_RATIO);
+    this.ui.ratioBtns.forEach((b) => b.classList.toggle("active", b.dataset.key === ratio));
+
+    this.ui.mp1.value = fmtNum(num(this.getParam("一采像素", DEFAULT_ONE_MP), DEFAULT_ONE_MP), 2);
+    this.ui.mp2.value = fmtNum(num(this.getParam("二采像素", DEFAULT_TWO_MP), DEFAULT_TWO_MP), 2);
+    this.ui.shortEdge.value = fmtNum(num(this.getParam("参考短边", DEFAULT_SHORT_EDGE), DEFAULT_SHORT_EDGE), 0);
+    this.ui.seconds.value = fmtNum(num(this.getParam("视频时长", DEFAULT_SECONDS), DEFAULT_SECONDS), 2);
+
+    const mult = Math.round(num(this.getParam("对齐倍数", DEFAULT_MULTIPLE), DEFAULT_MULTIPLE));
+    if (![...this.ui.mult.options].some((o) => Number(o.value) === mult)) {
+      const opt = el("option", "", `${mult} px`);
+      opt.value = String(mult);
+      this.ui.mult.appendChild(opt);
+    }
+    this.ui.mult.value = String(mult);
+
+    const prompt = String(this.getParam("提示词", "") || "");
+    if (this.ui.prompt.value !== prompt) this.ui.prompt.value = prompt;
+    this.ui.promptCount.textContent = `${prompt.length} 字`;
+  }
+
+  /* ---------------- 计算与刷新 ---------------- */
+
+  updateComputed() {
+    const ratioKey = String(this.getParam("画面比例", DEFAULT_RATIO) || DEFAULT_RATIO);
+    const ratio = ASPECT[ratioKey] ? ratioKey : DEFAULT_RATIO;
+    const mp1 = num(this.getParam("一采像素", DEFAULT_ONE_MP), DEFAULT_ONE_MP);
+    const step = Math.round(num(this.getParam("对齐倍数", DEFAULT_MULTIPLE), DEFAULT_MULTIPLE));
+    const mp2 = num(this.getParam("二采像素", DEFAULT_TWO_MP), DEFAULT_TWO_MP);
+    const shortEdge = clamp(Math.round(num(this.getParam("参考短边", DEFAULT_SHORT_EDGE), DEFAULT_SHORT_EDGE)), 0, 8192);
+    const seconds = num(this.getParam("视频时长", DEFAULT_SECONDS), DEFAULT_SECONDS);
+
+    const [w1, h1] = computeFirst(ratio, mp1, step);
+    const [w2, h2] = computeSecond(w1, h1, mp2);
+    const length = computeLength(seconds);
+
+    // 比例胶囊高亮
+    this.ui.ratioBtns.forEach((b) => b.classList.toggle("active", b.dataset.key === ratio));
+    const sub = (RATIO_BUTTONS.find((r) => r.key === ratio) || {}).sub || "";
+    this.ui.ratioNote.innerHTML = `当前 <b>${ratio}</b> · ${sub} · ${w1}×${h1}`;
+
+    // 一采 / 二采 / 时长
+    const px1 = w1 * h1;
+    const px2 = w2 * h2;
+    this.ui.oneOut.textContent = `${w1} × ${h1}`;
+    this.ui.oneOut.title = `一采 ${w1}×${h1}（${(px1 / 1048576).toFixed(2)} MP，对齐 ${step}）`;
+    this.ui.oneSub.textContent = `${(px1 / 1048576).toFixed(2)} MP`;
+    if (mp2 > 0) {
+      this.ui.twoOut.textContent = `${w2} × ${h2}`;
+      this.ui.twoOut.title = `二采 ${w2}×${h2}（${(px2 / 1000000).toFixed(2)} MP，相对一采 ${Math.sqrt(px2 / Math.max(1, px1)).toFixed(2)}×）`;
+      this.ui.twoSub.textContent = `${(px2 / 1000000).toFixed(2)} MP`;
+      this.ui.twoSub.title = this.ui.twoOut.title;
+    } else {
+      this.ui.twoOut.textContent = `${w1} × ${h1}`;
+      this.ui.twoOut.title = "二采像素 ≤ 0：不放大，直接沿用一采尺寸";
+      this.ui.twoSub.textContent = "沿用一采";
+      this.ui.twoSub.title = this.ui.twoOut.title;
+    }
+    this.ui.durOut.textContent = `${length} 帧`;
+    this.ui.durOut.title = `${length} 帧，按 24fps 计约 ${(length / FPS).toFixed(2)} 秒（对齐 17k+5，上限 3600）`;
+    this.ui.durSub.textContent = `${(length / FPS).toFixed(2)}s @24fps`;
+    this.ui.shortReadB.textContent = shortEdge > 0 ? "长边等比" : "不限制";
+    this.ui.shortReadSub.textContent = shortEdge > 0 ? "会放大也会缩小" : "用原图尺寸";
+
+    // 顶部 chips
+    this.ui.chipOne.innerHTML = `<i class="dot"></i>一采 <b>${w1}×${h1}</b>`;
+    this.ui.chipTwo.innerHTML = `<i class="dot"></i>二采 <b>${w2}×${h2}</b>`;
+    this.ui.chipFrames.innerHTML = `<i class="dot"></i><b>${length}</b> 帧`;
+
+    // 槽位尺寸依赖短边，素材计数依赖开关
+    this.renderImages();
+    this.updateCounts();
+  }
+
+  updateCounts() {
+    const imgActive = this.cfg.images.filter((s) => s.on && !!s.path).length;
+    const audActive = this.cfg.audios.filter((s) => s.on && !!s.path).length;
+    const vidActive = this.cfg.video.on && !!this.cfg.video.path ? 1 : 0;
+
+    this.ui.imgCount.textContent = `${imgActive} / ${MAX_IMAGES} 启用`;
+    this.ui.imgCount.classList.toggle("on", imgActive > 0);
+    this.ui.audCount.textContent = `${audActive} / ${MAX_AUDIOS} 启用`;
+    this.ui.audCount.classList.toggle("on", audActive > 0);
+    if (!this.cfg.video.on) {
+      this.ui.vidCount.textContent = "已停用";
+      this.ui.vidCount.className = "sec-count";
+    } else if (vidActive) {
+      this.ui.vidCount.textContent = "已启用";
+      this.ui.vidCount.className = "sec-count on";
+    } else {
+      this.ui.vidCount.textContent = "未选";
+      this.ui.vidCount.className = "sec-count";
+    }
+    this.ui.chipActive.innerHTML = `<i class="dot"></i>素材 <b>${imgActive + audActive + vidActive}</b> / ${MAX_IMAGES + MAX_AUDIOS + 1}`;
+  }
+
+  /* ---------------- 音频试听 ---------------- */
+
+  initAudio() {
+    if (this.audioEl) return;
+    const a = new Audio();
+    a.preload = "none";
+    a.addEventListener("timeupdate", () => {
+      if (this.playingAudio >= 0) this.updateAudioTile(this.playingAudio);
+    });
+    a.addEventListener("ended", () => {
+      const prev = this.playingAudio;
+      this.playingAudio = -1;
+      if (prev >= 0) this.updateAudioTile(prev);
+    });
+    a.addEventListener("error", () => {
+      const prev = this.playingAudio;
+      this.playingAudio = -1;
+      if (prev >= 0) this.updateAudioTile(prev);
+      this.flash("音频试听失败：当前文件无法播放", "err");
+    });
+    this.audioEl = a;
+  }
+
+  updateAudioTile(i) {
+    const tile = this.ui.audTiles?.[i];
+    if (!tile) return;
+    const slot = this.cfg.audios[i];
+    const has = !!slot?.path;
+    const playing = has && this.playingAudio === i;
+    tile.root.classList.toggle("playing", playing);
+    tile.ico.innerHTML = has ? (playing ? ICON.pause : ICON.play) : ICON.music;
+    tile.ico.title = has ? (playing ? "暂停试听" : "试听音频") : "选择音频";
+    let pct = 0;
+    const a = this.audioEl;
+    if (playing && a && Number.isFinite(a.duration) && a.duration > 0) {
+      pct = clamp((a.currentTime / a.duration) * 100, 0, 100);
+    }
+    tile.prog.style.width = `${pct.toFixed(1)}%`;
+  }
+
+  toggleAudioPlay(i) {
+    const slot = this.cfg.audios[i];
+    if (!slot?.path) {
+      this.pickAudio(i);
+      return;
+    }
+    this.initAudio();
+    const a = this.audioEl;
+    const url = apiURL(`/dogking-tools/audio_file?path=${encodeURIComponent(slot.path)}`);
+    const abs = new URL(url, window.location.href).href;
+
+    // 正在播这一条 → 暂停
+    if (this.playingAudio === i && !a.paused) {
+      try { a.pause(); } catch (err) { /* 忽略 */ }
+      this.playingAudio = -1;
+      this.updateAudioTile(i);
+      return;
+    }
+
+    const prev = this.playingAudio;
+    if (prev >= 0 && prev !== i) {
+      try { a.pause(); } catch (err) { /* 忽略 */ }
+      this.playingAudio = -1;
+      this.updateAudioTile(prev);
+    }
+    // 音频和视频互斥，避免两路声音同时响
+    try { this.ui.vidTile?.video?.pause(); } catch (err) { /* 忽略 */ }
+
+    const sameSource = a.src === abs;
+    if (!sameSource) {
+      a.src = url;
+      this.audioUrl = url;
+      try { a.currentTime = 0; } catch (err) { /* 还没元数据 */ }
+      try { a.load?.(); } catch (err) { /* 忽略 */ }
+    } else if (a.ended) {
+      try { a.currentTime = 0; } catch (err) { /* 忽略 */ }
+    }
+
+    this.playingAudio = i;
+    this.updateAudioTile(i);
+    try {
+      const p = a.play();
+      p?.then?.(() => {
+        if (this.playingAudio === i) this.updateAudioTile(i);
+      }).catch?.((err) => {
+        if (err && err.name === "AbortError") return;
+        if (this.playingAudio === i) {
+          this.playingAudio = -1;
+          this.updateAudioTile(i);
+        }
+        this.flash(`音频试听失败：${err?.message || err}`, "err");
+      });
+    } catch (err) {
+      this.playingAudio = -1;
+      this.updateAudioTile(i);
+      this.flash(`音频试听失败：${err?.message || err}`, "err");
+    }
+  }
+
+  stopAudio() {
+    const prev = this.playingAudio;
+    this.playingAudio = -1;
+    try { this.audioEl?.pause(); } catch (err) { /* 忽略 */ }
+    if (prev >= 0) this.updateAudioTile(prev);
+  }
+
+  /* ---------------- 视频试看 ---------------- */
+
+  toggleVideoPlay() {
+    const path = this.cfg.video.path;
+    if (!path) {
+      this.pickVideo();
+      return;
+    }
+    if (this.videoFailed === path) {
+      this.videoFailed = "";
+      this.renderVideo();
+      return;
+    }
+    const v = this.ui.vidTile.video;
+    if (v.paused || v.ended) {
+      if (this.playingAudio >= 0) this.stopAudio();
+      if (v.ended) {
+        try { v.currentTime = 0; } catch (err) { /* 忽略 */ }
+      }
+      v.muted = false;
+      try {
+        const p = v.play();
+        p?.catch?.((err) => {
+          if (err && err.name === "AbortError") return;
+          this.flash(`视频试看失败：${err?.message || err}`, "err");
+          this.updateVideoControls();
+        });
+        this.flash("参考视频：试看中（再点画面暂停）");
+      } catch (err) {
+        this.flash(`视频试看失败：${err?.message || err}`, "err");
+      }
+    } else {
+      try { v.pause(); } catch (err) { /* 忽略 */ }
+      this.flash("参考视频：已暂停");
+    }
+    this.updateVideoControls();
+  }
+
+  updateVideoControls() {
+    const tile = this.ui.vidTile;
+    if (!tile) return;
+    const v = tile.video;
+    const has = !!this.cfg.video.path && this.videoFailed !== this.cfg.video.path;
+    const playing = has && !v.paused && !v.ended;
+    tile.root.classList.toggle("playing", playing);
+    const icon = playing ? ICON.pause : (v.ended ? ICON.replay : ICON.play);
+    if (tile.play.innerHTML !== icon) tile.play.innerHTML = icon;
+    const dur = Number.isFinite(v.duration) ? v.duration : 0;
+    const cur = Number.isFinite(v.currentTime) ? v.currentTime : 0;
+    tile.progFill.style.width = dur > 0 ? `${clamp((cur / dur) * 100, 0, 100).toFixed(1)}%` : "0%";
+    tile.time.textContent = dur > 0 ? `${fmtClock(cur)} / ${fmtClock(dur)}` : "";
+  }
+
+  /* ---------------- 参考图渲染 ---------------- */
+
+  renderImages() {
+    const shortEdge = clamp(Math.round(num(this.getParam("参考短边", DEFAULT_SHORT_EDGE), DEFAULT_SHORT_EDGE)), 0, 8192);
+    for (let i = 0; i < MAX_IMAGES; i += 1) {
+      const tile = this.ui.imgTiles[i];
+      const slot = this.cfg.images[i];
+      const has = !!slot.path;
+      const on = !!slot.on;
+
+      tile.root.classList.toggle("off", has && !on);
+      tile.root.classList.toggle("has", has);
+      tile.sw.disabled = !has;
+      tile.sw.classList.toggle("on", has && on);
+      tile.sw.setAttribute("aria-checked", has && on ? "true" : "false");
+      tile.sw.title = !has
+        ? "先选图再启用"
+        : (on ? "已启用（点击停用 → 输出 None）" : "已停用（点击启用）");
+
+      if (slot.path) {
+        const url = apiURL(`/dogking-tools/image_file?thumb=1&path=${encodeURIComponent(slot.path)}`);
+        if (tile.img.getAttribute("src") !== url) {
+          tile.root.classList.remove("img-broken");
+          tile.img.src = url;
+        }
+        tile.name.textContent = baseName(slot.path);
+        tile.name.title = slot.path;
+        const info = this.meta.get("img:" + slot.path);
+        if (info && info.w) {
+          const [ow, oh] = outputDims(info.w, info.h, shortEdge);
+          tile.dims.textContent = `${info.w}×${info.h} → ${ow}×${oh}`;
+          tile.dims.title = `原图 ${info.w}×${info.h}，按短边 ${shortEdge || "不限"} 缩放后 ${ow}×${oh}`;
+        } else if (info && info.error) {
+          tile.dims.textContent = "尺寸读取失败";
+          tile.dims.title = info.error;
+        } else {
+          tile.dims.textContent = "读取尺寸…";
+          this.fetchImageMeta(slot.path);
+        }
+      } else {
+        tile.root.classList.remove("img-broken");
+        if (tile.img.getAttribute("src")) tile.img.removeAttribute("src");
+        tile.name.textContent = "未选择";
+        tile.name.title = "";
+        tile.dims.textContent = "png · jpg · webp";
+        tile.dims.title = "";
+      }
+    }
+  }
+
+  async fetchImageMeta(path) {
+    const key = "img:" + path;
+    if (this.meta.has(key) || this.pending.has(key)) return;
+    this.pending.add(key);
+    try {
+      const res = await api.fetchApi("/dogking-tools/image_info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+      });
+      const data = await res.json();
+      if (data && data.ok) this.meta.set(key, { w: data.width, h: data.height });
+      else this.meta.set(key, { error: (data && data.error) || "读取失败" });
+    } catch (err) {
+      this.meta.set(key, { error: String(err?.message || err) });
+    } finally {
+      this.pending.delete(key);
+    }
+    this.renderImages();
+  }
+
+  /* ---------------- 参考音频渲染 ---------------- */
+
+  renderAudios() {
+    for (let i = 0; i < MAX_AUDIOS; i += 1) {
+      const tile = this.ui.audTiles[i];
+      const slot = this.cfg.audios[i];
+      const has = !!slot.path;
+      const on = !!slot.on;
+
+      if ((!has || !on) && this.playingAudio === i) this.stopAudio();
+
+      tile.root.classList.toggle("off", has && !on);
+      tile.root.classList.toggle("has", has);
+      tile.sw.disabled = !has;
+      tile.sw.classList.toggle("on", has && on);
+      tile.sw.setAttribute("aria-checked", has && on ? "true" : "false");
+      tile.sw.title = !has
+        ? "先选音频再启用"
+        : (on ? "已启用（点击停用 → 输出 None）" : "已停用（点击启用）");
+
+      if (slot.path) {
+        tile.name.textContent = baseName(slot.path);
+        tile.name.title = slot.path;
+        const info = this.meta.get("aud:" + slot.path);
+        if (info && info.ok) {
+          const y = num(info.sampleRate, 0);
+          const rateTxt = y >= 1000 ? `${(y / 1000).toFixed(1)} kHz` : `${Math.round(y)} Hz`;
+          tile.meta.textContent = `${fmtDuration(info.duration)} · ${rateTxt}`;
+          tile.meta.title = `${info.duration.toFixed(2)} 秒 · ${y} Hz`;
+          const svg = waveSVG(info.peaks);
+          if (tile.waveSvg.innerHTML !== svg) tile.waveSvg.innerHTML = svg || "";
+        } else if (info && info.error) {
+          tile.meta.textContent = "解码失败";
+          tile.meta.title = info.error;
+          tile.waveSvg.innerHTML = "";
+        } else {
+          tile.meta.textContent = "解析中…";
+          tile.meta.title = "";
+          tile.waveSvg.innerHTML = "";
+          this.fetchAudioMeta(slot.path);
+        }
+      } else {
+        tile.name.textContent = "点击选择音频";
+        tile.name.title = "";
+        tile.meta.textContent = "wav / mp3 / flac / m4a";
+        tile.meta.title = "";
+        tile.waveSvg.innerHTML = "";
+      }
+      this.updateAudioTile(i);
+    }
+  }
+
+  async fetchAudioMeta(path) {
+    const key = "aud:" + path;
+    if (this.meta.has(key) || this.pending.has(key)) return;
+    this.pending.add(key);
+    try {
+      const res = await api.fetchApi("/dogking-tools/audio_peaks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, buckets: 40 }),
+      });
+      const data = await res.json();
+      if (data && data.ok) {
+        this.meta.set(key, {
+          ok: true,
+          duration: num(data.duration, 0),
+          sampleRate: num(data.sampleRate, 0),
+          peaks: Array.isArray(data.peaks) ? data.peaks : [],
+        });
+      } else {
+        this.meta.set(key, { error: (data && data.error) || "读取失败" });
+      }
+    } catch (err) {
+      this.meta.set(key, { error: String(err?.message || err) });
+    } finally {
+      this.pending.delete(key);
+    }
+    this.renderAudios();
+  }
+
+  /* ---------------- 参考视频渲染 ---------------- */
+
+  renderVideo() {
+    const tile = this.ui.vidTile;
+    const slot = this.cfg.video;
+    const has = !!slot.path;
+    const on = !!slot.on;
+
+    if (!slot.path) this.clearVideoElement();
+    if (slot.path && !on) {
+      try { tile.video.pause(); } catch (err) { /* 忽略 */ }
+    }
+    tile.root.classList.toggle("off", has && !on);
+    tile.root.classList.toggle("has", has);
+    tile.sw.disabled = !has;
+    tile.sw.classList.toggle("on", has && on);
+    tile.sw.setAttribute("aria-checked", has && on ? "true" : "false");
+    tile.sw.title = !has
+      ? "先选视频再启用"
+      : (on ? "已启用（点击停用 → 输出 None）" : "已停用（点击启用）");
+
+    if (slot.path) {
+      tile.name.textContent = baseName(slot.path);
+      tile.name.title = slot.path;
+      const info = this.meta.get("vid:" + slot.path);
+      if (info && info.ok) {
+        const sw = num(info.srcW, info.w);
+        const sh = num(info.srcH, info.h);
+        const fps = num(info.srcFps, info.fps);
+        const dur = num(info.srcDur, info.duration);
+        tile.dims.textContent = `${sw}×${sh} · ${fps ? Number(fps.toFixed(2)) + "fps" : "?"} · ${dur.toFixed(1)}s · ${info.hasAudio ? "含音轨" : "无音轨"}`;
+        tile.dims.title = `源视频 ${sw}×${sh} @ ${fps} fps，${dur.toFixed(2)} 秒`;
+        const [cw, ch] = refVideoDecodeSize(sw, sh);
+        const frames = refVideoFrames(dur);
+        tile.ref.textContent = `→ 解码 ${cw}×${ch} · ${frames} 帧 @24fps`;
+        tile.ref.title = "参考视频按 24fps 取帧并抬到 17k+5，像素取 MiniMax H3 内部 adapt_canvas 后的尺寸";
+        // 预览代理（后端 video_info 时已经转好并缓存，这里直接播）
+        if (this.videoFailed === slot.path) {
+          tile.root.classList.add("img-broken");
+          tile.root.classList.remove("playing");
+        } else {
+          tile.root.classList.remove("img-broken");
+          const src = apiURL(`/dogking-tools/video_file?proxy=1&path=${encodeURIComponent(slot.path)}`);
+          if (tile.video.getAttribute("src") !== src) {
+            tile.video.src = src;
+            tile.video.load?.();
+            tile.root.classList.remove("playing");
+          }
+        }
+      } else if (info && info.error) {
+        tile.dims.textContent = "视频解析失败";
+        tile.dims.title = info.error;
+        tile.ref.textContent = "";
+        this.clearVideoElement();
+      } else {
+        tile.dims.textContent = "解析视频中…";
+        tile.dims.title = "";
+        tile.ref.textContent = "";
+        this.clearVideoElement();
+        this.fetchVideoMeta(slot.path);
+      }
+    } else {
+      tile.root.classList.remove("img-broken");
+      this.clearVideoElement();
+      tile.name.textContent = "未选择";
+      tile.name.title = "";
+      tile.dims.textContent = "点击选视频 · 按 24fps 解码";
+      tile.dims.title = "";
+      tile.ref.textContent = "";
+    }
+    this.updateVideoControls();
+  }
+
+  clearVideoElement() {
+    const tile = this.ui.vidTile;
+    const v = tile?.video;
+    if (!v) return;
+    try { v.pause(); } catch (err) { /* 忽略 */ }
+    if (v.getAttribute("src")) {
+      v.removeAttribute("src");
+      try { v.load?.(); } catch (err) { /* 忽略 */ }
+    }
+    tile.root.classList.remove("playing");
+    if (tile.progFill) tile.progFill.style.width = "0%";
+    if (tile.time) tile.time.textContent = "";
+    if (tile.play) tile.play.innerHTML = ICON.play;
+  }
+
+  async fetchVideoMeta(path) {
+    const key = "vid:" + path;
+    if (this.meta.has(key) || this.pending.has(key)) return;
+    this.pending.add(key);
+    try {
+      const res = await api.fetchApi("/dogking-tools/video_info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+      });
+      const data = await res.json();
+      if (data && data.ok) {
+        this.meta.set(key, {
+          ok: true,
+          w: num(data.width, 0), h: num(data.height, 0), fps: num(data.fps, 0),
+          duration: num(data.duration, 0), hasAudio: !!data.has_audio,
+          srcW: num(data.source_width, data.width), srcH: num(data.source_height, data.height),
+          srcFps: num(data.source_fps, data.fps), srcDur: num(data.source_duration, data.duration),
+        });
+      } else {
+        this.meta.set(key, { error: (data && data.error) || "读取失败" });
+      }
+    } catch (err) {
+      this.meta.set(key, { error: String(err?.message || err) });
+    } finally {
+      this.pending.delete(key);
+    }
+    this.renderVideo();
+  }
+
+  /* ---------------- 开关 / 清除 ---------------- */
+
+  toggleImage(i) {
+    const slot = this.cfg.images[i];
+    if (!slot.path) {
+      this.pickImage(i);
+      return;
+    }
+    slot.on = !slot.on;
+    this.commitConfig();
+    this.renderImages();
+    this.updateCounts();
+    this.flash(`${this.idxLabel("image", i)}：${slot.on ? "已启用" : "已停用（输出 None）"}`);
+  }
+
+  toggleAudio(i) {
+    const slot = this.cfg.audios[i];
+    if (!slot.path) {
+      this.pickAudio(i);
+      return;
+    }
+    slot.on = !slot.on;
+    if (!slot.on && this.playingAudio === i) this.stopAudio();
+    this.commitConfig();
+    this.renderAudios();
+    this.updateCounts();
+    this.flash(`${this.idxLabel("audio", i)}：${slot.on ? "已启用" : "已停用（输出 None）"}`);
+  }
+
+  toggleVideo() {
+    const slot = this.cfg.video;
+    if (!slot.path) {
+      this.pickVideo();
+      return;
+    }
+    slot.on = !slot.on;
+    this.commitConfig();
+    this.renderVideo();
+    this.updateCounts();
+    this.flash(`参考视频：${slot.on ? "已启用" : "已停用（输出 None）"}`);
+  }
+
+  clearImage(i) {
+    const slot = this.cfg.images[i];
+    if (!slot.path) return;
+    slot.path = "";
+    this.commitConfig();
+    this.renderImages();
+    this.updateCounts();
+    this.flash(`${this.idxLabel("image", i)}：已移除`);
+  }
+
+  clearAudio(i) {
+    const slot = this.cfg.audios[i];
+    if (!slot.path) return;
+    if (this.playingAudio === i) this.stopAudio();
+    slot.path = "";
+    this.commitConfig();
+    this.renderAudios();
+    this.updateCounts();
+    this.flash(`${this.idxLabel("audio", i)}：已移除`);
+  }
+
+  clearVideo() {
+    const slot = this.cfg.video;
+    if (!slot.path) return;
+    slot.path = "";
+    this.videoFailed = "";
+    this.commitConfig();
+    this.renderVideo();
+    this.updateCounts();
+    this.flash("参考视频：已移除");
+  }
+
+  /* ---------------- 选文件 ---------------- */
+
+  async pickImage(startIdx) {
+    if (this.busy.image) return;
+    this.busy.image = true;
+    try {
+      const res = await api.fetchApi("/dogking-tools/select_images", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ max: MAX_IMAGES - startIdx }),
+      });
+      const data = await res.json();
+      if (data?.error) { this.flash(data.error, "err"); return; }
+      const paths = Array.isArray(data?.paths) ? data.paths : [];
+      if (!paths.length) return;
+      paths.forEach((p, k) => {
+        const idx = startIdx + k;
+        if (idx >= MAX_IMAGES) return;
+        this.cfg.images[idx] = { path: String(p), on: true };
+      });
+      this.commitConfig();
+      this.renderImages();
+      this.updateCounts();
+      this.flash(paths.length > 1
+        ? `已选 ${paths.length} 张 → 填入 参考图 ${startIdx + 1}~${Math.min(MAX_IMAGES, startIdx + paths.length)}`
+        : `${this.idxLabel("image", startIdx)}：${baseName(paths[0])}（已启用）`);
+    } catch (err) {
+      this.flash(`选图失败：${err?.message || err}`, "err");
+    } finally {
+      this.busy.image = false;
+    }
+  }
+
+  async pickAudio(i) {
+    if (this.busy.audio) return;
+    this.busy.audio = true;
+    try {
+      const res = await api.fetchApi("/dogking-tools/select_audio", { method: "POST" });
+      const data = await res.json();
+      if (data?.error) { this.flash(data.error, "err"); return; }
+      const path = String(data?.path || "");
+      if (!path) return;
+      if (this.playingAudio === i) this.stopAudio();
+      this.cfg.audios[i] = { path, on: true };
+      this.commitConfig();
+      this.renderAudios();
+      this.updateCounts();
+      this.flash(`${this.idxLabel("audio", i)}：${baseName(path)}（已启用）`);
+    } catch (err) {
+      this.flash(`选音频失败：${err?.message || err}`, "err");
+    } finally {
+      this.busy.audio = false;
+    }
+  }
+
+  async pickVideo() {
+    if (this.busy.video) return;
+    this.busy.video = true;
+    try {
+      const res = await api.fetchApi("/dogking-tools/select_video", { method: "POST" });
+      const data = await res.json();
+      if (data?.error) { this.flash(data.error, "err"); return; }
+      const path = String(data?.path || "");
+      if (!path) return;
+      try { this.ui.vidTile?.video?.pause(); } catch (err) { /* 忽略 */ }
+      this.cfg.video = { path, on: true };
+      this.videoFailed = "";
+      this.ui.vidTile.root.classList.remove("img-broken", "playing");
+      this.commitConfig();
+      this.renderVideo();
+      this.updateCounts();
+      this.flash(`参考视频：${baseName(path)}（已启用 · 正在解析）`);
+    } catch (err) {
+      this.flash(`选视频失败：${err?.message || err}`, "err");
+    } finally {
+      this.busy.video = false;
+    }
+  }
+
+  /* ---------------- 状态行 / 恢复 / 执行反馈 ---------------- */
+
+  flash(text, kind = "", persist = false) {
+    if (this.flashTimer) { clearTimeout(this.flashTimer); this.flashTimer = 0; }
+    this.ui.flashTxt.textContent = text;
+    this.ui.flashTxt.title = text;
+    this.ui.flash.className = "hub-flash" + (kind ? " " + kind : "");
+    if (!persist) {
+      this.flashTimer = setTimeout(() => {
+        this.flashTimer = 0;
+        if (this.execStatus) this.showExecStatus(this.execStatus);
+        else this.flash("就绪 · 点槽位选素材；音频可试听、视频可试看", "", true);
+      }, 2600);
+    }
+  }
+
+  showExecStatus(status) {
+    const text = String(status || "").replace(/^\[dogking-tools\]\s*/, "");
+    this.ui.flashTxt.textContent = text;
+    this.ui.flashTxt.title = text;
+    this.ui.flash.className = "hub-flash ok";
+  }
+
+  restore() {
+    this.stopAudio();
+    try { this.ui.vidTile?.video?.pause(); } catch (err) { /* 忽略 */ }
+    this.syncParamInputs();
+    this.cfg = normalizeCfg(this.getParam("配置数据", ""));
+    this.renderImages();
+    this.renderAudios();
+    this.renderVideo();
+    this.updateComputed();
+    if (this.execStatus) this.showExecStatus(this.execStatus);
+  }
+}
+
+/** 波形小图：把 peaks（0~1）拼成 52×14 的 SVG 竖条 */
+function waveSVG(peaks) {
+  if (!Array.isArray(peaks) || !peaks.length) return "";
+  const w = 52, h = 14, n = 22;
+  const step = peaks.length / n;
+  let rects = "";
+  for (let i = 0; i < n; i += 1) {
+    const v = clamp(num(peaks[Math.floor(i * step)], 0), 0.08, 1);
+    const bh = Math.max(1.6, v * h);
+    const bw = Math.max(1, w / n - 1);
+    rects += `<rect x="${(i * w / n).toFixed(1)}" y="${((h - bh) / 2).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="0.6"/>`;
+  }
+  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" fill="currentColor" aria-hidden="true">${rects}</svg>`;
+}
+
+/* ==================================================================== 注册 */
+
+if (app && api) {
+  app.registerExtension({
+    name: "dogking.tools.h3RefHub",
+
+    async beforeRegisterNodeDef(nodeType, nodeData) {
+      // 输出聚合节点：只负责把「参考包」拆成 20 路输出，套同款深蓝玻璃皮肤
+      if (nodeData.name === OUT_NODE_NAME) {
+        const onOutCreated = nodeType.prototype.onNodeCreated;
+        nodeType.prototype.onNodeCreated = function () {
+          const ret = onOutCreated?.apply(this, arguments);
+          try {
+            skinGlassNode(this, { accent: "#6ea8ff", accent2: "#a78bfa" });
+            const w = Math.max(Number(this.size?.[0]) || 0, 280);
+            const h = Math.max(Number(this.size?.[1]) || 0, 420);
+            this.setSize?.([w, h]);
+          } catch (err) { /* 忽略 */ }
+          return ret;
+        };
+        return;
+      }
+      if (nodeData.name !== NODE_NAME) return;
+      injectStyles();
+
+      const onNodeCreated = nodeType.prototype.onNodeCreated;
+      nodeType.prototype.onNodeCreated = function () {
+        const ret = onNodeCreated?.apply(this, arguments);
+        const node = this;
+
+        // 1) 后端 8 个 widget 全部隐藏，交给面板显示
+        for (const name of HIDDEN_WIDGETS) {
+          const w = (node.widgets || []).find((x) => x.name === name);
+          if (!w) continue;
+          w.type = "dogkingHidden";
+          if (w.options) w.options.multiline = false;
+          w.computeSize = (width) => [width || 0, 0];
+          w.computeLayoutSize = () => ({ minHeight: 0, minWidth: 0 });
+          w.serializeValue = () => w.value ?? "";
+          w.draw = () => {};
+        }
+
+        // 2) 挂整块 DOM 面板
+        const mount = document.createElement("div");
+        const panelWidget = node.addDOMWidget("全能参考面板", "dkH3RefHub", mount, {
+          serialize: false,
+          hideOnZoom: false,
+          getHeight: () => PANEL_HEIGHT,
+          getValue: () => "",
+          setValue: () => {},
+        });
+        if (panelWidget) panelWidget.serialize = false;
+
+        node.dkHub = new H3RefHubPanel(node, mount);
+        node.dkHub.restore();
+
+        // 3) 节点本体和标题栏也套深蓝玻璃皮肤（和面板、另外两个节点统一）
+        try {
+          skinGlassNode(node, { accent: "#6ea8ff", accent2: "#a78bfa" });
+        } catch (err) { /* 忽略 */ }
+
+        // 4) 节点尺寸：别被旧工作流压窄；高度不够时撑到面板完整显示
+        setTimeout(() => {
+          try {
+            const need = node.computeSize();
+            const w = Math.max(node.size?.[0] || 0, PANEL_WIDTH);
+            const h = Math.max(node.size?.[1] || 0, Number(need?.[1]) || 0);
+            node.setSize([w, h]);
+          } catch (err) { /* 忽略 */ }
+        }, 0);
+        return ret;
+      };
+
+      const onConfigure = nodeType.prototype.onConfigure;
+      nodeType.prototype.onConfigure = function () {
+        const r = onConfigure?.apply(this, arguments);
+        setTimeout(() => {
+          if (this.dkHub) this.dkHub.restore();
+          try {
+            const need = this.computeSize();
+            const w = Math.max(this.size?.[0] || 0, PANEL_WIDTH);
+            const h = Math.max(this.size?.[1] || 0, Number(need?.[1]) || 0);
+            this.setSize([w, h]);
+          } catch (err) { /* 忽略 */ }
+        }, 0);
+        return r;
+      };
+
+      const onExecuted = nodeType.prototype.onExecuted;
+      nodeType.prototype.onExecuted = function (message) {
+        onExecuted?.apply(this, arguments);
+        const status = message?.dk_hub_status?.[0];
+        if (this.dkHub && typeof status === "string" && status) {
+          this.dkHub.execStatus = status;
+          this.dkHub.showExecStatus(status);
+        }
+      };
+    },
+  });
+}

@@ -82,6 +82,9 @@ _register_node_module("prev_frames", "上一段末帧续接")
 # 同比例定尺寸（上采样目标宽高：保持和一采同比例，32 倍数，换比例自动跟）
 _register_node_module("aspect_size", "同比例定尺寸")
 
+# H3 全能参考聚合（一采/二采分辨率 + 短边限制 + 提示词 + 9 图 / 3 音频 / 1 视频参考槽位与独立开关）
+_register_node_module("h3_ref_hub", "H3 全能参考聚合")
+
 # 卸载模型 / 释放模型与节点缓存（与 ComfyUI Manager 两个清理按钮同款）
 _register_node_module("exec_cache_clear", "卸载模型 / 释放模型与节点缓存")
 

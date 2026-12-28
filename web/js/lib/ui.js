@@ -167,6 +167,25 @@ const PANEL_CSS = `
 .dk-pv-search:focus { border-color: #4a8cff; }
 .dk-pv-count { flex: 0 0 auto; opacity: .7; white-space: nowrap; }
 
+/* ---------------- 运行状态条 ----------------
+   节点底部那条 canvas 徽标（「第 3/100 张（排队输出）」）在面板展开时会被
+   DOM widget 盖住（DOM widget 是 growable 行，会吃掉底部预留的 STATUS_BAR_H）。
+   所以在面板里再放一条同样的状态文本，展开时也看得见。 */
+.dk-pv-runstatus {
+  flex: 0 0 auto;
+  display: none;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 18px;
+  color: #7fb0ff;
+  background: rgba(47, 111, 237, .14);
+  border-bottom: 1px solid rgba(74, 140, 255, .25);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dk-pv-runstatus.is-open { display: block; }
+
 .dk-pv-btn {
   flex: 0 0 auto;
   /* 用户要求「按钮变大一些」：24px 高在 600px 面板里太小，点「确定」容易点空。

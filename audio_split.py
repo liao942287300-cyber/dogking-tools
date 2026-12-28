@@ -59,10 +59,29 @@ dogking-tools —— 数字人音频分段
 import hashlib
 import json
 import os
+import tempfile
 
 try:  # 作为包被 ComfyUI 导入
     from .nodes import _load_state, _save_state, _state_lock
-except ImportError:  # 独立测试环境
+    from .resolution_presets import (
+        ALL_TIER_LABELS, DEFAULT_RATIO, DEFAULT_SCALE, DEFAULT_TIER, RATIO_NAMES,
+        SCALE_LABELS, describe_resolution, resolve_resolution,
+    )
+except ImportError:  # 独立测试环境（按文件路径加载，没有包上下文）
+    try:
+        from resolution_presets import (
+            ALL_TIER_LABELS, DEFAULT_RATIO, DEFAULT_SCALE, DEFAULT_TIER, RATIO_NAMES,
+            SCALE_LABELS, describe_resolution, resolve_resolution,
+        )
+    except ImportError:
+        import sys
+        _plugin_dir = os.path.dirname(os.path.abspath(__file__))
+        if _plugin_dir not in sys.path:
+            sys.path.insert(0, _plugin_dir)
+        from resolution_presets import (
+            ALL_TIER_LABELS, DEFAULT_RATIO, DEFAULT_SCALE, DEFAULT_TIER, RATIO_NAMES,
+            SCALE_LABELS, describe_resolution, resolve_resolution,
+        )
     import threading
 
     _state_lock = threading.Lock()
@@ -90,6 +109,16 @@ EMPTY_HINT = "还没有分段：点面板上的「自动等分」，或在波形
 # 允许的音频扩展名。选文件框、波形接口、试听代理共用这一份 ——
 # 三处各写一遍必然有一处漏掉某种格式。
 AUDIO_EXTENSIONS = (".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".wma")
+
+# 视频扩展名：本节点也可以直接选视频文件，自动取里面的音轨（load_waveform 的
+# PyAV 分支本来就能解任意容器里的音轨）。试听走 audio_file 代理抽出的 WAV 缓存。
+VIDEO_EXTENSIONS = (
+    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v",
+    ".flv", ".wmv", ".mpg", ".mpeg", ".ts",
+)
+
+# 「选择音频」允许的全部扩展名 = 音频 + 视频
+MEDIA_EXTENSIONS = AUDIO_EXTENSIONS + VIDEO_EXTENSIONS
 
 # 允许的参考图扩展名。前后端共用：后端挑图时过滤，缩略图接口也照这个放行。
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
@@ -732,6 +761,79 @@ def compute_peaks(path, buckets=1200):
     return total / float(rate), rate, peaks, raw_peak
 
 
+# 视频抽音轨后的试听缓存目录（临时目录，按「路径 + mtime + 大小」哈希命名）
+_AUDIO_PREVIEW_DIR = os.path.join(tempfile.gettempdir(), "dogking_audio_preview")
+
+
+def is_video_file(path):
+    """按扩展名判断是不是视频文件（大小写不敏感）。"""
+    return os.path.splitext(str(path or ""))[1].lower() in VIDEO_EXTENSIONS
+
+
+def ensure_audio_preview(path):
+    """
+    把视频（或任意容器）里的音轨抽成临时 WAV，供面板 <audio> 试听（带缓存）。
+
+    为什么不让浏览器直接播原文件：
+      · <audio> 能不能放 mp4/mov/mkv/avi 取决于容器和编码，mkv / avi / 部分 mov
+        在 Chrome 里直接播不了（就是「NotSupportedError: no supported sources」）；
+      · 波形是 load_waveform 解出来的，这里用**同一份解码结果**写 WAV，
+        试听和波形的时间轴完全一致（不会出现「波形上 5 秒、听起来 4.7 秒」）。
+
+    @param {str} path 视频绝对路径
+    @returns {str} 缓存 WAV 的绝对路径
+    @throws {ValueError} 文件没有音轨 / 解码失败
+    """
+    resolved = os.path.abspath(str(path or ""))
+    try:
+        st = os.stat(resolved)
+        stamp = "%s|%d|%d" % (resolved, int(st.st_mtime), int(st.st_size))
+    except OSError:
+        stamp = resolved
+    digest = hashlib.md5(stamp.encode("utf-8")).hexdigest()[:16]
+    out_path = os.path.join(_AUDIO_PREVIEW_DIR, digest + ".wav")
+    if os.path.isfile(out_path) and os.path.getsize(out_path) > 44:
+        return out_path
+
+    waveform, rate = load_waveform(resolved)
+    if waveform.dim() == 3:                 # [B,C,L] → 第一个 batch
+        waveform = waveform[0]
+    import numpy as np
+
+    data = waveform.detach().cpu().numpy()
+    if data.ndim == 1:
+        data = data.reshape(1, -1)
+    samples = np.ascontiguousarray(data.T)  # [L, C]
+
+    os.makedirs(_AUDIO_PREVIEW_DIR, exist_ok=True)
+    tmp_path = out_path + ".part.wav"
+    try:
+        try:
+            import soundfile as sf
+
+            sf.write(tmp_path, samples, int(rate), subtype="PCM_16", format="WAV")
+        except Exception:
+            # soundfile 写不了就退回标准库 wave（16bit PCM）
+            import wave
+
+            pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2")
+            channels = int(pcm.shape[1]) if pcm.ndim == 2 else 1
+            with wave.open(tmp_path, "wb") as fh:
+                fh.setnchannels(channels)
+                fh.setsampwidth(2)
+                fh.setframerate(int(rate))
+                fh.writeframes(pcm.tobytes())
+        os.replace(tmp_path, out_path)
+    except Exception:
+        try:
+            if os.path.isfile(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+    return out_path
+
+
 # ================================================================ 节点
 
 class DogkingAudioSplit:
@@ -789,6 +891,21 @@ class DogkingAudioSplit:
                                "自动对齐到 17k+5（5 / 22 / 39 / 56…）。默认 0 = 不续接。"
                                "39 帧方案填 39",
                 }),
+                # 快速分辨率选择器：先选比例，再选该比例下的二采 MP 挡位。
+                # 前端会根据「比例」动态过滤「二采MP挡位」的下拉项；后端只按
+                # 当前两个值查表，输出一采/二采宽高和分辨率说明。
+                "比例": (RATIO_NAMES, {
+                    "default": DEFAULT_RATIO,
+                    "tooltip": "一采/二采比例；切换后「二采MP挡位」只保留该比例下的搭配",
+                }),
+                "放大倍率": (SCALE_LABELS, {
+                    "default": DEFAULT_SCALE,
+                    "tooltip": "1.5× 或 2×；1.5× 时一采边长取 64 的倍数，二采才是 32 的倍数",
+                }),
+                "二采MP挡位": (ALL_TIER_LABELS, {
+                    "default": DEFAULT_TIER,
+                    "tooltip": "按当前倍率与比例过滤后的二采像素数挡位；具体尺寸见「分辨率说明」输出",
+                }),
             },
             "optional": {
                 # 全局参考图 + 短边限制。被面板改成隐藏类型，节点上不占 widget 行：
@@ -831,15 +948,20 @@ class DogkingAudioSplit:
     # 有效帧数 / 画面裁剪起点 / 音频起点），改一次帧数要同步 5 处，漏一处就音画错位。
     # 收进这里之后全链只有一个「续接帧数」，其它全是它的派生值。
     #
-    # 最后 6 个是参考图：每段吐当前该用的那几张（段内有图就覆盖全局），不足补 None。
-    # 追加在**尾部**是硬要求 —— 前端连线按输出下标存，插在中间会把已有连线整体错位。
+    # 12 个基础参数口 → 5 个分辨率口（一采宽高 / 二采宽高 / 分辨率说明）→ 6 个参考图口。
+    # 分辨率口必须排在图片口上面（用户要求），图片口整体从 12~17 后移到 17~22；
+    # 前端 audio-split.js 会对旧工作流里指向 12~17 的 IMAGE 连线做下标迁移。
+    #
+    # 参考图口仍在尾部，不足补 None。
     RETURN_TYPES = (
         "AUDIO", "STRING", "INT", "INT", "FLOAT", "AUDIO",
         "INT", "INT", "INT", "FLOAT", "INT", "BOOLEAN",
+        "INT", "INT", "INT", "INT", "STRING",
     ) + ("IMAGE",) * MAX_REFS
     RETURN_NAMES = (
         "音频", "提示词", "段序号", "段数", "本段时长", "选区音频",
         "生成长度", "有效帧数", "裁剪起点", "音频起点", "续接帧数", "有上一段",
+        "一采宽", "一采高", "二采宽", "二采高", "分辨率说明",
     ) + tuple("图%d" % (i + 1) for i in range(MAX_REFS))
     FUNCTION = "split"
     CATEGORY = "dogking-tools"
@@ -856,8 +978,11 @@ class DogkingAudioSplit:
         return float("NaN")
 
     def split(self, 分段数据, 全局提示词, 输出模式, 当前段, 自动连续, 文件路径,
-              续接帧数=0, 参考图数据="", 音频=None, unique_id=None):
+              续接帧数=0, 比例=DEFAULT_RATIO, 放大倍率=DEFAULT_SCALE, 二采MP挡位="",
+              参考图数据="", 音频=None, unique_id=None):
         key = str(unique_id or "0")
+        res_row = resolve_resolution(放大倍率, 比例, 二采MP挡位)
+        res_note = describe_resolution(res_row)
 
         segments = parse_segments(分段数据)
         if not segments:
@@ -958,6 +1083,7 @@ class DogkingAudioSplit:
             "result": (
                 piece, prompt, index + 1, out_total, duration, 选区音频,
                 gen_length, valid_frames, crop_start, audio_start, overlap, has_prev,
+                res_row["one_w"], res_row["one_h"], res_row["two_w"], res_row["two_h"], res_note,
             ) + ref_outs,
         }
 
@@ -970,7 +1096,7 @@ class DogkingAudioSplit:
         resolved = resolve_audio_path(file_path)
         if not resolved:
             raise ValueError(
-                "没有音频：点面板上的「选择音频」选一个文件，"
+                "没有音频：点面板上的「选择音频/视频」选一个文件（视频会自动取音轨），"
                 "或者把上游的 AUDIO 接到「音频」输入口"
             )
         waveform, rate = load_waveform(resolved)

@@ -329,13 +329,16 @@ def test_output_ports_have_single_prompt_port():
     cls = _av.DogkingAudioSplit
     assert "全局提示词" not in cls.RETURN_NAMES
     assert cls.RETURN_NAMES.count("提示词") == 1
-    # 12 个固定口 + 6 个参考图口（图1~图6）。图片口**必须**在最后 ——
-    # 插在中间会让已保存工作流的连线按输出下标整体错位。
-    assert len(cls.RETURN_TYPES) == len(cls.RETURN_NAMES) == 12 + 6
+    # 12 个固定口 + 5 个分辨率口 + 6 个参考图口（图1~图6）。
+    # 分辨率口必须在图片口上面；图片口仍在最后。
+    assert len(cls.RETURN_TYPES) == len(cls.RETURN_NAMES) == 12 + 5 + 6
     assert cls.RETURN_NAMES[6:12] == (
         "生成长度", "有效帧数", "裁剪起点", "音频起点", "续接帧数", "有上一段"
     )
-    assert cls.RETURN_NAMES[12:] == ("图1", "图2", "图3", "图4", "图5", "图6")
+    assert cls.RETURN_NAMES[12:17] == (
+        "一采宽", "一采高", "二采宽", "二采高", "分辨率说明"
+    )
+    assert cls.RETURN_NAMES[17:] == ("图1", "图2", "图3", "图4", "图5", "图6")
 
     segs = _segments((0, 1, "独立词"), (1, 2, ""))
     node = cls()
@@ -524,6 +527,34 @@ def test_load_waveform_reports_all_failures():
         _av.load_waveform(path)
     message = str(err.value)
     assert "soundfile" in message and "pyav" in message and "wave" in message
+
+
+def test_video_extensions_supported_for_audio():
+    """「选择音频/视频」要认视频扩展名：视频自动取音轨。"""
+    for ext in (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"):
+        assert ext in _av.VIDEO_EXTENSIONS
+        assert ext in _av.MEDIA_EXTENSIONS
+    assert ".wav" in _av.MEDIA_EXTENSIONS
+    assert _av.is_video_file("C:/clips/a.MP4")
+    assert not _av.is_video_file("C:/clips/a.wav")
+
+
+def test_ensure_audio_preview_writes_cached_wav(monkeypatch, tmp_path):
+    """视频试听代理：抽出 WAV（和波形同源），再调一次直接命中缓存。"""
+    monkeypatch.setattr(_av, "_AUDIO_PREVIEW_DIR", str(tmp_path / "preview"))
+    path, rate = _tiny_wav("dk_preview_src_")
+
+    out = _av.ensure_audio_preview(path)
+    assert os.path.isfile(out) and out.endswith(".wav")
+    with wave.open(out, "rb") as fh:
+        assert fh.getnchannels() == 2
+        assert fh.getframerate() == rate
+        assert fh.getnframes() > 0
+
+    mtime = os.path.getmtime(out)
+    again = _av.ensure_audio_preview(path)
+    assert again == out
+    assert os.path.getmtime(out) == mtime
 
 
 
@@ -724,14 +755,17 @@ def test_result_carries_frame_plan():
     segs = _segments((1, 3, ""), (3, 5, ""))
     out = _run_at(node, segs, 2, 39)
     r = out["result"]
-    assert len(r) == 18                    # 12 固定口 + 6 参考图口
+    assert len(r) == 23                   # 12 固定口 + 5 分辨率口 + 6 参考图口
     gen, valid, crop, audio_start, overlap, has_prev = r[6:12]
     assert overlap == 39 and has_prev is True
     assert crop == 39
     assert audio_start == pytest.approx(1.625)
     assert valid == 48                     # 2 秒 × 24
     assert gen == 107                      # 48 → 对齐 56；56+39 = 95 → 对齐 107
-    assert r[12:] == (None,) * 6           # 没设参考图 → 6 个图片口全是 None
+    assert r[12:17][0] == 1024 and r[12:17][1] == 576
+    assert r[12:17][2] == 2048 and r[12:17][3] == 1152
+    assert "16:9" in r[16] and "2048×1152" in r[16]
+    assert r[17:] == (None,) * 6           # 没设参考图 → 6 个图片口全是 None
 
 
 # ---------------------------------------------------------------- ⑤ 参数槽位

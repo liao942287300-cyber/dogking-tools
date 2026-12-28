@@ -40,6 +40,9 @@ import "./nodes/audio-split.js";
 // 参考视频人物替换：整块面板（视频预览 + 切点 + 每段提示词/参考图）
 import "./nodes/video-split.js";
 
+// H3 全能参考聚合：整块面板（参数 + 9 图 / 3 音频 / 1 视频槽位 + 独立开关）
+import "./nodes/h3-ref-hub.js";
+
 // 分段视频合并：只有标题栏 badge（3/8 已存 → 完成）
 import "./nodes/video-concat.js";
 
