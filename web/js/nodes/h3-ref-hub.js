@@ -30,6 +30,7 @@ const api = comfyAPI.api?.api;
 
 import { skinGlassNode } from "../lib/glass-node.js";
 import { t } from "../lib/i18n.js";
+import { convertDialogueText, unwrapDialogueText } from "../lib/h3-prompt-tools.js";
 
 const NODE_NAME = "DogkingH3RefHub";
 const OUT_NODE_NAME = "DogkingH3RefHubOut";
@@ -106,6 +107,31 @@ function baseName(path) {
   const text = String(path || "").replace(/\\/g, "/");
   const parts = text.split("/").filter(Boolean);
   return parts.length ? parts[parts.length - 1] : text;
+}
+
+/** 文本被逐行转换后，按「第几行 + 行内第几列」近似映射光标/选区位置 */
+function mapOffsetByLines(oldText, newText, pos) {
+  const oldAll = String(oldText || "");
+  const newAll = String(newText || "");
+  const oldBefore = oldAll.slice(0, clamp(pos, 0, oldAll.length));
+  const line = oldBefore.split("\n").length - 1;
+  const col = oldBefore.length - oldBefore.lastIndexOf("\n") - 1;
+  const oldLines = oldAll.split("\n");
+  const newLines = newAll.split("\n");
+  if (line >= newLines.length) return newAll.length;
+  let offset = 0;
+  for (let i = 0; i < line; i += 1) offset += newLines[i].length + 1;
+  const oldLine = oldLines[line] || "";
+  const newLine = newLines[line];
+  const oldPrefix = oldLine.slice(0, col);
+  let newCol = Math.min(col, newLine.length);
+  if (col === 0) newCol = 0;
+  else if (col >= oldLine.length) newCol = newLine.length;
+  else {
+    const idx = newLine.indexOf(oldPrefix);
+    if (idx >= 0) newCol = idx + oldPrefix.length;
+  }
+  return offset + clamp(newCol, 0, newLine.length);
 }
 
 function num(value, fallback) {
@@ -457,9 +483,22 @@ function injectStyles() {
 .mini-read small { display: block; font: 500 8.5px var(--hub-mono); color: var(--hub-faint); overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------- 提示词 ---------- */
-.hub-prompt-card { padding: 8px 10px 10px; flex: 0 0 auto; }
+.hub-prompt-card { position: relative; padding: 8px 10px 10px; flex: 0 0 auto; }
 .hub-prompt-card .card-h { margin-bottom: 5px; }
+.prompt-head-right { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; min-width: 0; }
 .hub-count { font: 500 9.5px var(--hub-mono); color: var(--hub-faint); }
+.prompt-tool-btn {
+  appearance: none; -webkit-appearance: none; height: 20px; padding: 0 7px; border-radius: 6px;
+  border: 1px solid rgba(110, 168, 255, 0.26); background: rgba(110, 168, 255, 0.09);
+  color: #b9d4ff; font-size: 9.5px; font-weight: 600; line-height: 1; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.prompt-tool-btn:hover { border-color: rgba(110, 168, 255, 0.62); background: rgba(110, 168, 255, 0.2); color: #eef6ff; }
+.prompt-tool-btn:active { transform: translateY(0.5px); }
+.prompt-tool-btn.dialogue { border-color: rgba(167, 139, 250, 0.32); background: rgba(167, 139, 250, 0.1); color: #d5c8ff; }
+.prompt-tool-btn.dialogue:hover { border-color: rgba(167, 139, 250, 0.68); background: rgba(167, 139, 250, 0.22); color: #f4efff; }
+.hub-prompt-wrap { position: relative; }
 .hub-textarea {
   display: block; width: 100%; height: 90px; resize: none; background: #0a0e16;
   border: 1px solid rgba(148, 170, 220, 0.2); border-radius: 9px; padding: 7px 9px;
@@ -470,6 +509,61 @@ function injectStyles() {
 .hub-textarea:focus { border-color: rgba(110, 168, 255, 0.7); box-shadow: 0 0 0 2px rgba(110, 168, 255, 0.16); }
 .hub-textarea::-webkit-scrollbar { width: 8px; }
 .hub-textarea::-webkit-scrollbar-thumb { background: rgba(148, 170, 220, 0.25); border-radius: 4px; border: 2px solid #0a0e16; }
+.hub-prompt-editor {
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: break-word;
+  cursor: text; caret-color: #eaf3ff; line-height: 1.75;
+}
+.hub-prompt-editor:empty::before { content: attr(data-placeholder); color: #4d5b75; pointer-events: none; }
+.hub-prompt-editor:focus { outline: none; }
+.prompt-dialogue { color: #ffd28a; font-weight: 500; }
+.prompt-token {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; margin: 0 2px;
+  padding: 0 6px 0 3px; border-radius: 6px; vertical-align: middle;
+  border: 1px solid rgba(110, 168, 255, 0.36); background: rgba(110, 168, 255, 0.14);
+  color: #dbeaff; font-size: 10px; font-weight: 600; line-height: 1; white-space: nowrap;
+  user-select: none; cursor: default;
+}
+.prompt-token.pm-audio { border-color: rgba(61, 220, 151, 0.36); background: rgba(61, 220, 151, 0.12); color: #b8f5dc; }
+.prompt-token.pm-video { border-color: rgba(240, 180, 92, 0.38); background: rgba(240, 180, 92, 0.14); color: #ffdcb0; }
+.prompt-token.missing { opacity: 0.62; border-style: dashed; }
+.prompt-token-thumb { width: 15px; height: 15px; border-radius: 3px; object-fit: cover; display: block; flex: 0 0 auto; }
+.prompt-token-ico {
+  width: 15px; height: 15px; border-radius: 3px; display: inline-flex; align-items: center;
+  justify-content: center; flex: 0 0 auto; background: rgba(255, 255, 255, 0.08);
+}
+.prompt-token-ico svg { width: 10px; height: 10px; }
+.prompt-token-name { line-height: 1; }
+.prompt-mention-menu {
+  position: absolute; z-index: 60; left: 0; right: 0; top: calc(100% + 4px); max-height: 178px;
+  overflow-y: auto; padding: 4px; background: #0b101b;
+  border: 1px solid rgba(110, 168, 255, 0.42); border-radius: 9px;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.prompt-mention-menu[hidden] { display: none; }
+.prompt-mention-menu::-webkit-scrollbar { width: 6px; }
+.prompt-mention-menu::-webkit-scrollbar-thumb { background: rgba(148, 170, 220, 0.28); border-radius: 3px; }
+.pm-item {
+  appearance: none; -webkit-appearance: none; display: flex; align-items: center; gap: 6px;
+  width: 100%; min-height: 26px; padding: 4px 6px; border: 0; border-radius: 6px;
+  background: transparent; color: #dce7fb; font-size: 10px; text-align: left; cursor: pointer;
+}
+.pm-item:hover, .pm-item.active { background: rgba(110, 168, 255, 0.18); }
+.pm-item .pm-thumb {
+  width: 26px; height: 26px; border-radius: 5px; object-fit: cover; flex: 0 0 auto;
+  background: #0a0e16; border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.pm-item .pm-thumb-ico {
+  width: 26px; height: 26px; border-radius: 5px; flex: 0 0 auto; display: inline-flex;
+  align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.06);
+  color: #b9d4ff; font-size: 12px;
+}
+.pm-item.pm-audio .pm-thumb-ico { color: #8ff0c4; background: rgba(61, 220, 151, 0.1); }
+.pm-item.pm-video .pm-thumb-ico { color: #ffd29d; background: rgba(240, 180, 92, 0.12); }
+.pm-item .pm-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.pm-item .pm-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e6efff; }
+.pm-item .pm-fname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--hub-faint); font: 500 8.5px var(--hub-mono); }
+.pm-item .pm-tag { margin-left: auto; flex: 0 0 auto; font: 600 9.5px var(--hub-mono); color: #9fdcff; }
+.pm-empty { padding: 6px 8px; font-size: 10px; color: var(--hub-faint); white-space: normal; line-height: 1.4; }
 
 /* ---------- 区块标题 ---------- */
 .hub-sec { flex: 0 0 auto; min-width: 0; }
@@ -820,6 +914,9 @@ class H3RefHubPanel {
     this.audioEl = null;
     this.audioUrl = "";
     this.playingAudio = -1;
+    this.mention = { open: false, items: [], index: 0, start: 0, end: 0 };
+    this.composing = false;
+    this.promptSel = null;
     this.ui = {};
     injectStyles();
     this.build();
@@ -904,6 +1001,7 @@ class H3RefHubPanel {
         frames: normalizeContinueFrames(this.cfg.continuation.frames),
       },
     }));
+    this.refreshPromptView();
   }
 
   idxLabel(kind, i) {
@@ -1049,13 +1147,31 @@ class H3RefHubPanel {
     const promptHd = el("span", "hd");
     promptHd.append(el("i", "ico"), document.createTextNode(t("提示词", "Prompt")));
     const promptCount = el("span", "hub-count", t("0 字", "0 chars"));
-    promptHead.append(promptHd, promptCount);
-    const textarea = el("textarea", "hub-textarea");
-    textarea.spellcheck = false;
-    textarea.placeholder = t("输入提示词…  参考位用 <Picture 1> / <Video 1> / <Audio 1>，按启用顺序编号", "Enter prompt… use <Picture 1> / <Video 1> / <Audio 1>, numbered by enabled order");
-    promptCard.append(promptHead, textarea);
-    this.ui.prompt = textarea;
+    const promptRight = el("span", "prompt-head-right");
+    const mentionBtn = el("button", "prompt-tool-btn", t("@ 素材", "@ Ref"));
+    mentionBtn.type = "button";
+    mentionBtn.title = t("插入参考素材标签（也可在输入框直接打 @ 搜索）", "Insert a reference tag (or type @ in the box)");
+    const dialogueBtn = el("button", "prompt-tool-btn dialogue", t("台词转换", "Dialogue tags"));
+    dialogueBtn.type = "button";
+    dialogueBtn.title = t("把选中文本或说话标记后的台词转成 <d>[语言] 台词</d>；已有标签时再点一次取消标签", "Convert selected text or dialogue after a speaker cue into <d>[Language] line</d>; click again on tagged text to unwrap");
+    promptRight.append(mentionBtn, dialogueBtn, promptCount);
+    promptHead.append(promptHd, promptRight);
+    const promptWrap = el("div", "hub-prompt-wrap");
+    const promptEditor = el("div", "hub-textarea hub-prompt-editor");
+    promptEditor.contentEditable = "true";
+    promptEditor.spellcheck = false;
+    promptEditor.setAttribute("role", "textbox");
+    promptEditor.setAttribute("aria-multiline", "true");
+    promptEditor.dataset.placeholder = t("输入提示词… 输入 @ 引用参考素材；支持 <Picture 1> / <Video 1> / <Audio 1>", "Enter prompt… type @ to cite a reference; tags <Picture 1> / <Video 1> / <Audio 1>");
+    const mentionMenu = el("div", "prompt-mention-menu");
+    mentionMenu.hidden = true;
+    promptWrap.append(promptEditor, mentionMenu);
+    promptCard.append(promptHead, promptWrap);
+    this.ui.prompt = promptEditor;
     this.ui.promptCount = promptCount;
+    this.ui.mentionMenu = mentionMenu;
+    this.ui.mentionBtn = mentionBtn;
+    this.ui.dialogueBtn = dialogueBtn;
 
     // --- 参考图 9 槽 ---
     const imgSec = el("section", "hub-sec");
@@ -1459,11 +1575,592 @@ class H3RefHubPanel {
     });
     this.ui.seconds.addEventListener("input", () => this.updateComputed());
 
-    this.ui.prompt.addEventListener("input", () => {
-      const value = this.ui.prompt.value;
-      this.writeWidget("提示词", value);
-      this.ui.promptCount.textContent = t(`${value.length} 字`, `${value.length} chars`);
+    const promptEditor = this.ui.prompt;
+    promptEditor.addEventListener("input", () => {
+      if (this.composing) return;
+      this.handlePromptInput();
     });
+    promptEditor.addEventListener("compositionstart", () => { this.composing = true; });
+    promptEditor.addEventListener("compositionend", () => {
+      this.composing = false;
+      this.handlePromptInput();
+    });
+    promptEditor.addEventListener("paste", (e) => {
+      const text = e.clipboardData?.getData("text/plain") ?? "";
+      e.preventDefault();
+      this.insertRawTextAtSelection(text);
+      this.handlePromptInput();
+    });
+    promptEditor.addEventListener("keydown", (e) => {
+      if (e.isComposing || this.composing) return;
+      if (this.mention.open) {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          this.moveMention(e.key === "ArrowDown" ? 1 : -1);
+          return;
+        }
+        if ((e.key === "Enter" || e.key === "Tab") && this.mention.items.length) {
+          e.preventDefault();
+          this.insertMention(this.mention.items[this.mention.index]);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          this.closeMention();
+          return;
+        }
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        this.insertRawTextAtSelection("\n");
+        this.handlePromptInput();
+      }
+    });
+    promptEditor.addEventListener("blur", () => this.closeMention());
+    this.ui.mentionBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    this.ui.mentionBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.openMentionAtCursor();
+    });
+    this.ui.dialogueBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    this.ui.dialogueBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.convertPromptDialogue();
+    });
+  }
+
+  syncPromptValue(rawValue = null) {
+    const value = rawValue === null ? this.getPromptRaw() : rawValue;
+    this.writeWidget("提示词", value);
+    this.ui.promptCount.textContent = t(`${value.length} 字`, `${value.length} chars`);
+    return value;
+  }
+
+  serializePromptNode(node) {
+    if (!node) return "";
+    if (node.nodeType === 3) return node.nodeValue || "";
+    if (node.nodeType !== 1 && node.nodeType !== 11) return "";
+    if (node.nodeType === 1 && node.classList?.contains("prompt-token")) return node.dataset.tag || "";
+    if (node.nodeType === 1 && node.classList?.contains("prompt-dialogue")) {
+      let inner = "";
+      for (const child of node.childNodes) inner += this.serializePromptNode(child);
+      return `${node.dataset.open || "<d>"}${inner}${node.dataset.close || "</d>"}`;
+    }
+    if (node.nodeType === 1 && node.tagName === "BR") return "\n";
+    let out = "";
+    for (const child of node.childNodes) out += this.serializePromptNode(child);
+    if (node.nodeType === 1 && (node.tagName === "DIV" || node.tagName === "P") && node.nextSibling) out += "\n";
+    return out;
+  }
+
+  getPromptRaw() {
+    if (!this.ui.prompt) return "";
+    return this.serializePromptNode(this.ui.prompt);
+  }
+
+  appendPromptText(frag, text) {
+    if (!text) return;
+    frag.append(document.createTextNode(text));
+  }
+
+  buildPromptDialogue(open, content) {
+    const span = document.createElement("span");
+    span.className = "prompt-dialogue";
+    span.dataset.open = open || "<d>";
+    span.dataset.close = "</d>";
+    span.textContent = content || "";
+    return span;
+  }
+
+  resolvePromptRef(kind, num) {
+    if (kind === "picture") {
+      const slots = (this.cfg.images || []).filter((s) => s?.on && s.path);
+      return slots[num - 1] || null;
+    }
+    if (kind === "audio") {
+      const slots = (this.cfg.audios || []).filter((s) => s?.on && s.path);
+      return slots[num - 1] || null;
+    }
+    if (kind === "video" && num === 1 && this.cfg.video?.on && this.cfg.video.path) return this.cfg.video;
+    return null;
+  }
+
+  buildPromptToken(kind, num) {
+    const tagKind = kind === "picture" ? "Picture" : (kind === "video" ? "Video" : "Audio");
+    const tag = `<${tagKind} ${num}>`;
+    const ref = this.resolvePromptRef(kind, num);
+    const token = document.createElement("span");
+    token.className = `prompt-token pm-${kind === "picture" ? "image" : kind}`;
+    token.contentEditable = "false";
+    token.dataset.tag = tag;
+    if (!ref) token.classList.add("missing");
+
+    if (kind === "picture" && ref?.path) {
+      const img = document.createElement("img");
+      img.className = "prompt-token-thumb";
+      img.alt = "";
+      img.draggable = false;
+      img.src = apiURL(`/dogking-tools/image_file?thumb=1&path=${encodeURIComponent(ref.path)}`);
+      img.addEventListener("error", () => {
+        const ico = el("span", "prompt-token-ico");
+        ico.innerHTML = ICON.picture;
+        img.replaceWith(ico);
+      });
+      token.append(img);
+    } else {
+      const ico = el("span", "prompt-token-ico");
+      ico.innerHTML = kind === "picture" ? ICON.picture : (kind === "audio" ? ICON.music : ICON.video);
+      token.append(ico);
+    }
+
+    const name = kind === "picture"
+      ? t(`图${num}`, `Img ${num}`)
+      : (kind === "audio" ? t(`音频${num}`, `Audio ${num}`) : t(`视频${num}`, `Video ${num}`));
+    token.append(el("span", "prompt-token-name", name));
+    token.title = ref?.path
+      ? `${tag} · ${baseName(ref.path)}`
+      : `${tag} · ${t("未启用对应参考素材", "No enabled reference match")}`;
+    return token;
+  }
+
+  renderPrompt(raw) {
+    const editor = this.ui.prompt;
+    if (!editor) return;
+    const value = String(raw ?? "");
+    editor.innerHTML = "";
+    if (!value) return;
+    const frag = document.createDocumentFragment();
+    const blockRe = /<(Picture|Video|Audio)\s+(\d+)>|<d>([\s\S]*?)<\/d>/gi;
+    let last = 0;
+    let m;
+    while ((m = blockRe.exec(value))) {
+      if (m.index > last) this.appendPromptText(frag, value.slice(last, m.index));
+      if (m[1] !== undefined) {
+        frag.append(this.buildPromptToken(m[1].toLowerCase(), Number(m[2])));
+      } else {
+        const inner = m[3] || "";
+        const prefixMatch = inner.match(/^(\s*\[[^\]]+\]\s*)([\s\S]*)$/);
+        const open = prefixMatch ? `<d>${prefixMatch[1]}` : "<d>";
+        const content = prefixMatch ? prefixMatch[2] : inner;
+        frag.append(this.buildPromptDialogue(open, content));
+      }
+      last = m.index + m[0].length;
+    }
+    if (last < value.length) this.appendPromptText(frag, value.slice(last));
+    editor.append(frag);
+  }
+
+  refreshPromptView() {
+    const editor = this.ui.prompt;
+    if (!editor || document.activeElement === editor) return;
+    const raw = this.getPromptRaw();
+    const scroll = editor.scrollTop;
+    this.renderPrompt(raw);
+    editor.scrollTop = scroll;
+  }
+
+  rawOffsetOfPoint(container, offset) {
+    const editor = this.ui.prompt;
+    if (!editor) return 0;
+    let total = 0;
+    let found = false;
+    const rawLen = (node) => this.serializePromptNode(node).length;
+    const walk = (node) => {
+      if (found) return;
+      if (node === container) {
+        if (node.nodeType === 3) {
+          total += Math.min(offset, node.nodeValue.length);
+          found = true;
+          return;
+        }
+        if (node.nodeType === 1 && node.classList?.contains("prompt-dialogue")) {
+          total += (node.dataset.open || "<d>").length;
+        }
+        const kids = Array.from(node.childNodes || []);
+        for (let i = 0; i < offset && i < kids.length; i += 1) total += rawLen(kids[i]);
+        found = true;
+        return;
+      }
+      if (node.nodeType === 3) {
+        total += node.nodeValue.length;
+        return;
+      }
+      if (node.nodeType === 1 && node.classList?.contains("prompt-token")) {
+        total += (node.dataset.tag || "").length;
+        return;
+      }
+      if (node.nodeType === 1 && node.classList?.contains("prompt-dialogue")) {
+        if (node.contains(container)) {
+          total += (node.dataset.open || "<d>").length;
+          for (const child of node.childNodes) {
+            walk(child);
+            if (found) return;
+          }
+          return;
+        }
+        total += rawLen(node);
+        return;
+      }
+      for (const child of node.childNodes) walk(child);
+    };
+    walk(editor);
+    return total;
+  }
+
+  getSelectionRawRange() {
+    const editor = this.ui.prompt;
+    const sel = window.getSelection();
+    if (!editor || !sel || !sel.rangeCount) return null;
+    const range = sel.getRangeAt(0);
+    if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return null;
+    const start = this.rawOffsetOfPoint(range.startContainer, range.startOffset);
+    const end = this.rawOffsetOfPoint(range.endContainer, range.endOffset);
+    return { start: Math.min(start, end), end: Math.max(start, end) };
+  }
+
+  getCaretRawOffset(rawValue = null) {
+    const raw = rawValue === null ? this.getPromptRaw() : rawValue;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return raw.length;
+    const range = sel.getRangeAt(0);
+    if (!this.ui.prompt.contains(range.endContainer)) return raw.length;
+    return this.rawOffsetOfPoint(range.endContainer, range.endOffset);
+  }
+
+  locateRawOffset(offset) {
+    const editor = this.ui.prompt;
+    const raw = this.getPromptRaw();
+    let rem = clamp(offset, 0, raw.length);
+    let result = null;
+    const rawLen = (node) => this.serializePromptNode(node).length;
+    const walk = (parent) => {
+      for (let i = 0; i < parent.childNodes.length; i += 1) {
+        const n = parent.childNodes[i];
+        if (n.nodeType === 3) {
+          const len = n.nodeValue.length;
+          if (rem <= len) {
+            result = { node: n, offset: rem };
+            return true;
+          }
+          rem -= len;
+        } else if (n.nodeType === 1) {
+          if (n.classList?.contains("prompt-token")) {
+            const len = (n.dataset.tag || "").length;
+            if (rem <= len) {
+              if (rem === 0) result = { node: parent, offset: i };
+              else if (rem === len) result = { node: parent, offset: i + 1 };
+              else result = { node: parent, offset: i + (rem >= len / 2 ? 1 : 0) };
+              return true;
+            }
+            rem -= len;
+          } else if (n.classList?.contains("prompt-dialogue")) {
+            const openLen = (n.dataset.open || "<d>").length;
+            const closeLen = (n.dataset.close || "</d>").length;
+            let innerLen = 0;
+            for (const child of n.childNodes) innerLen += rawLen(child);
+            const contentEnd = openLen + innerLen;
+            const fullLen = contentEnd + closeLen;
+            if (rem <= contentEnd) {
+              rem = Math.max(0, rem - openLen);
+              if (walk(n)) return true;
+              result = { node: parent, offset: i + 1 };
+              return true;
+            }
+            if (rem < fullLen) {
+              result = { node: parent, offset: i + 1 };
+              return true;
+            }
+            rem -= fullLen;
+          } else if (walk(n)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    if (!walk(editor)) result = { node: editor, offset: editor.childNodes.length };
+    return result;
+  }
+
+  setCaretRawOffset(start, end = null) {
+    const editor = this.ui.prompt;
+    const raw = this.getPromptRaw();
+    const s = clamp(start ?? raw.length, 0, raw.length);
+    const e = end === null ? s : clamp(end, 0, raw.length);
+    const startPos = this.locateRawOffset(s);
+    const endPos = end === null ? startPos : this.locateRawOffset(e);
+    const range = document.createRange();
+    range.setStart(startPos.node, startPos.offset);
+    range.setEnd(endPos.node, endPos.offset);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  applyPromptEdit(raw, selStart, selEnd = selStart, opts = {}) {
+    const editor = this.ui.prompt;
+    const scroll = opts.scrollTop ?? editor.scrollTop;
+    this.renderPrompt(raw);
+    editor.focus({ preventScroll: true });
+    this.setCaretRawOffset(selStart, selEnd);
+    editor.scrollTop = scroll;
+    requestAnimationFrame(() => {
+      if (this.ui.prompt === editor) editor.scrollTop = scroll;
+    });
+    this.syncPromptValue(raw);
+  }
+
+  insertRawTextAtSelection(text) {
+    const editor = this.ui.prompt;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !editor.contains(sel.anchorNode) || !editor.contains(sel.focusNode)) {
+      const raw = this.getPromptRaw();
+      this.applyPromptEdit(raw + text, raw.length + text.length);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    range.deleteContents();
+    const node = document.createTextNode(text);
+    range.insertNode(node);
+    const after = document.createRange();
+    after.setStartAfter(node);
+    after.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(after);
+  }
+
+  handlePromptInput() {
+    const editor = this.ui.prompt;
+    const raw = this.getPromptRaw();
+    const caret = this.getCaretRawOffset(raw);
+    const scroll = editor.scrollTop;
+    this.renderPrompt(raw);
+    this.setCaretRawOffset(caret);
+    editor.scrollTop = scroll;
+    this.syncPromptValue(raw);
+    const token = this.findMentionToken(raw, caret);
+    if (token) this.openMention(token.query, token.start, token.end);
+    else this.closeMention();
+  }
+
+  mentionCandidates() {
+    const items = [];
+    let imgNo = 0;
+    let audNo = 0;
+    (this.cfg.images || []).forEach((slot, i) => {
+      if (!slot?.on || !slot.path) return;
+      imgNo += 1;
+      const label = t(`参考图 ${i + 1}${imgNo !== i + 1 ? `（标签 ${imgNo}）` : ""}`, `Ref image ${i + 1}${imgNo !== i + 1 ? ` (tag ${imgNo})` : ""}`);
+      items.push({
+        kind: "image", kindText: t("图", "IMG"), label, tag: `<Picture ${imgNo}>`,
+        thumb: apiURL(`/dogking-tools/image_file?thumb=1&path=${encodeURIComponent(slot.path)}`),
+        fname: baseName(slot.path),
+        search: `图${i + 1} 参考图${i + 1} 图${imgNo} 图片${i + 1} 图片${imgNo} 图像 图片 picture pic image p${imgNo} ${i + 1} ${imgNo}`,
+      });
+    });
+    const audios = this.cfg.audios || [];
+    audios.forEach((slot, i) => {
+      if (!slot?.on || !slot.path) return;
+      audNo += 1;
+      const label = t(`音频 ${i + 1}${audNo !== i + 1 ? `（标签 ${audNo}）` : ""}`, `Audio ${i + 1}${audNo !== i + 1 ? ` (tag ${audNo})` : ""}`);
+      items.push({
+        kind: "audio", kindText: t("音", "AUD"), label, tag: `<Audio ${audNo}>`,
+        fname: baseName(slot.path),
+        search: `音${i + 1} 音频${i + 1} 音${audNo} 音频${audNo} 声音 音频 audio voice sound a${audNo} ${i + 1} ${audNo}`,
+      });
+    });
+    if (this.cfg.video?.on && this.cfg.video.path) {
+      items.push({
+        kind: "video", kindText: t("视", "VID"), label: t("参考视频", "Ref video"), tag: "<Video 1>",
+        fname: baseName(this.cfg.video.path),
+        search: "视频 参考视频 影片 video vid v1 1",
+      });
+    }
+    return items;
+  }
+
+  findMentionToken(rawValue = null, caretValue = null) {
+    const raw = rawValue === null ? this.getPromptRaw() : rawValue;
+    const sel = this.getSelectionRawRange();
+    if (caretValue === null && sel && sel.end > sel.start) return null;
+    const caret = caretValue === null ? (sel ? sel.end : raw.length) : caretValue;
+    const before = raw.slice(0, caret);
+    const at = Math.max(before.lastIndexOf("@"), before.lastIndexOf("＠"));
+    if (at < 0) return null;
+    const query = before.slice(at + 1);
+    if (query.length > 24 || /[\s\n]/.test(query)) return null;
+    return { query, start: at, end: caret };
+  }
+
+  openMention(query = "", start = null, end = null) {
+    const raw = this.getPromptRaw();
+    const q = String(query || "").trim().toLowerCase();
+    const all = this.mentionCandidates();
+    const items = q ? all.filter((it) => it.search.toLowerCase().includes(q)) : all;
+    const sel = this.getSelectionRawRange();
+    const s = start === null ? (sel ? sel.end : raw.length) : start;
+    const e = end === null ? s : end;
+    this.mention = { open: true, items, index: 0, start: s, end: e, allEmpty: all.length === 0 };
+    this.renderMention();
+  }
+
+  renderMention() {
+    const menu = this.ui.mentionMenu;
+    menu.innerHTML = "";
+    if (!this.mention.open) {
+      menu.hidden = true;
+      return;
+    }
+    menu.hidden = false;
+    if (!this.mention.items.length) {
+      const msg = this.mention.allEmpty
+        ? t("还没有已启用的参考素材：先选素材并打开右上角开关", "No enabled reference media yet: pick one and turn its switch on first")
+        : t("没有匹配的已启用参考素材", "No matching enabled reference media");
+      menu.append(el("div", "pm-empty", msg));
+      return;
+    }
+    this.mention.items.forEach((item, idx) => {
+      const btn = el("button", `pm-item pm-${item.kind}`);
+      btn.type = "button";
+      btn.tabIndex = -1;
+      btn.classList.toggle("active", idx === this.mention.index);
+
+      let lead;
+      if (item.thumb) {
+        lead = document.createElement("img");
+        lead.className = "pm-thumb";
+        lead.alt = "";
+        lead.draggable = false;
+        lead.src = item.thumb;
+        lead.addEventListener("error", () => {
+          const ico = el("span", "pm-thumb-ico");
+          ico.innerHTML = ICON.picture;
+          lead.replaceWith(ico);
+        });
+      } else {
+        lead = el("span", "pm-thumb-ico");
+        lead.innerHTML = item.kind === "audio" ? ICON.music : ICON.video;
+      }
+      const text = el("span", "pm-text");
+      text.append(el("span", "pm-label", item.label));
+      if (item.fname) text.append(el("span", "pm-fname", item.fname));
+      btn.append(lead, text, el("span", "pm-tag", item.tag));
+      btn.addEventListener("mousedown", (e) => e.preventDefault());
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.insertMention(item);
+      });
+      menu.append(btn);
+    });
+  }
+
+  moveMention(delta) {
+    const { items } = this.mention;
+    if (!items.length) return;
+    this.mention.index = (this.mention.index + delta + items.length) % items.length;
+    const buttons = this.ui.mentionMenu.querySelectorAll(".pm-item");
+    buttons.forEach((b, i) => b.classList.toggle("active", i === this.mention.index));
+    buttons[this.mention.index]?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  insertMention(item) {
+    if (!item) return;
+    const raw = this.getPromptRaw();
+    const start = clamp(Number.isFinite(this.mention.start) ? this.mention.start : raw.length, 0, raw.length);
+    const end = clamp(Number.isFinite(this.mention.end) ? this.mention.end : start, start, raw.length);
+    const before = raw.slice(0, start);
+    const after = raw.slice(end);
+    const next = after.charAt(0);
+    const spacer = !next || /[\s,，。.;；:：)）]/.test(next) ? "" : " ";
+    const inserted = `${item.tag}${spacer}`;
+    const newRaw = before + inserted + after;
+    const scroll = this.ui.prompt.scrollTop;
+    this.closeMention();
+    this.applyPromptEdit(newRaw, (before + inserted).length, null, { scrollTop: scroll });
+    this.flash(t(`已插入 ${item.tag}`, `Inserted ${item.tag}`));
+  }
+
+  openMentionAtCursor() {
+    if (!this.mentionCandidates().length) {
+      this.flash(t("请先选择并启用参考素材", "Select and enable a reference first"), "err");
+      this.ui.prompt.focus();
+      return;
+    }
+    const raw = this.getPromptRaw();
+    const sel = this.getSelectionRawRange() || { start: raw.length, end: raw.length };
+    const start = clamp(sel.start, 0, raw.length);
+    const end = clamp(sel.end, start, raw.length);
+    const newRaw = raw.slice(0, start) + "@" + raw.slice(end);
+    const caret = start + 1;
+    const scroll = this.ui.prompt.scrollTop;
+    this.applyPromptEdit(newRaw, caret, null, { scrollTop: scroll });
+    this.openMention("", start, caret);
+  }
+
+  closeMention() {
+    if (!this.mention.open) return;
+    this.mention.open = false;
+    this.ui.mentionMenu.hidden = true;
+  }
+
+  convertPromptDialogue() {
+    const editor = this.ui.prompt;
+    const raw = this.getPromptRaw();
+    const sel = this.getSelectionRawRange() || { start: raw.length, end: raw.length };
+    let start = clamp(sel.start, 0, raw.length);
+    let end = clamp(sel.end, start, raw.length);
+    // 光标/选区落在已渲染的台词块里时，扩到整块 <d>…</d>，重复点击就是取消而不是再套一层
+    const domSel = window.getSelection();
+    if (domSel && domSel.rangeCount && editor.contains(domSel.anchorNode)) {
+      const r = domSel.getRangeAt(0);
+      const elemOf = (node) => (node?.nodeType === 1 ? node : node?.parentElement);
+      const startDialogue = elemOf(r.startContainer)?.closest?.(".prompt-dialogue");
+      const endDialogue = elemOf(r.endContainer)?.closest?.(".prompt-dialogue");
+      const bounds = (el, edge) => {
+        if (!el || !editor.contains(el)) return null;
+        const parent = el.parentNode;
+        const idx = Array.from(parent.childNodes).indexOf(el);
+        return this.rawOffsetOfPoint(parent, edge === "start" ? idx : idx + 1);
+      };
+      const s = bounds(startDialogue, "start");
+      const e = bounds(endDialogue, "end");
+      if (s !== null) start = s;
+      if (e !== null) end = e;
+      if (end < start) end = start;
+    }
+    const hasSelection = end > start;
+    const source = hasSelection ? raw.slice(start, end) : raw;
+    this.closeMention();
+    const hasDialogueTags = /<d>[\s\S]*<\/d>/i.test(source);
+    const result = hasDialogueTags
+      ? unwrapDialogueText(source)
+      : convertDialogueText(source, { selection: hasSelection });
+    if (!result.changed) {
+      this.flash(
+        hasDialogueTags
+          ? t("没有可取消的台词标签", "No dialogue tags to unwrap")
+          : t("未发现可转换的台词：可选中台词再点，或写成「角色 (S1) says: 台词」", "No dialogue found: select a line first, or write “speaker (S1) says: line”"),
+        "err",
+      );
+      editor.focus({ preventScroll: true });
+      return;
+    }
+    const scroll = editor.scrollTop;
+    if (hasSelection) {
+      const newRaw = raw.slice(0, start) + result.text + raw.slice(end);
+      this.applyPromptEdit(newRaw, start, start + result.text.length, { scrollTop: scroll });
+    } else {
+      const map = (pos) => mapOffsetByLines(raw, result.text, pos);
+      const ns = map(start);
+      const ne = map(end);
+      this.applyPromptEdit(result.text, ns, ne, { scrollTop: scroll });
+    }
+    this.flash(
+      hasDialogueTags
+        ? t(`已取消 ${result.count} 条台词标签`, `Unwrapped ${result.count} dialogue tag(s)`)
+        : t(`已转换 ${result.count} 条台词为 <d> 标签`, `Converted ${result.count} dialogue line(s) to <d>`),
+      "ok",
+    );
   }
 
   bindNumber(input, widgetName, opts) {
@@ -1517,7 +2214,10 @@ class H3RefHubPanel {
     this.ui.mult.value = String(mult);
 
     const prompt = String(this.getParam("提示词", "") || "");
-    if (this.ui.prompt.value !== prompt) this.ui.prompt.value = prompt;
+    if (this.getPromptRaw() !== prompt) {
+      this.renderPrompt(prompt);
+      this.closeMention();
+    }
     this.ui.promptCount.textContent = t(`${prompt.length} 字`, `${prompt.length} chars`);
   }
 
