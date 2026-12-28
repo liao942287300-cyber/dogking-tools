@@ -24,6 +24,9 @@ Thumbs.db
 .vscode/
 .idea/
 
+# 其他插件生成的运行工作区，不属于本插件
+comfyui_lumi_batcher_workspace/
+
 # 本地回滚备份，不入库
 *.bak-*
 *.bak
