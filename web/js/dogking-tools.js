@@ -21,6 +21,7 @@ import { drawBadge, setWidgetVisible, moveWidgetAfter } from "./lib/ui.js";
 import { t } from "./lib/i18n.js";
 import {
   pickBrowserFiles, filterBrowserFiles, sortBrowserFiles, uploadToInput,
+  canFallbackToServerDialog, uploadRouteMissingMessage,
   IMAGE_EXTENSIONS,
 } from "./lib/browser-files.js";
 
@@ -131,6 +132,10 @@ function boot() {
                 applyPath(up.path);
               } catch (err) {
                 if (err?.code !== "upload_route_missing") throw err;
+                if (!canFallbackToServerDialog()) {
+                  alert(uploadRouteMissingMessage());
+                  return;
+                }
                 // 旧后端还没有 /upload_media：退回服务端文件对话框
                 const res = await api.fetchApi("/dogking-tools/select_file", { method: "POST" });
                 const data = await res.json();
@@ -392,6 +397,10 @@ function boot() {
                   if (up?.path && !uploaded.includes(up.path)) uploaded.push(up.path);
                 } catch (err) {
                   if (err?.code === "upload_route_missing") {
+                    if (!canFallbackToServerDialog()) {
+                      node.dogkingUploadError = uploadRouteMissingMessage();
+                      break;
+                    }
                     await legacySelectFolder();
                     return;
                   }

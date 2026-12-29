@@ -15,6 +15,7 @@ import { t } from "../lib/i18n.js";
 import {
   pickBrowserFiles, filterBrowserFiles, sortBrowserFiles, uploadToInput,
   pickUploadOrFallback, legacyPick, pickImagePaths,
+  canFallbackToServerDialog, uploadRouteMissingMessage,
   VIDEO_ACCEPT, VIDEO_EXTENSIONS, PROMPT_ACCEPT, PROMPT_EXTENSIONS,
 } from "../lib/browser-files.js";
 
@@ -1862,6 +1863,7 @@ class VideoSplitPanel {
           });
         } catch (err) {
           if (err?.code === "upload_route_missing") {
+            if (!canFallbackToServerDialog()) return this.flash(uploadRouteMissingMessage());
             this.flash(t("服务端未更新，改用本机对话框…", "Server not updated; falling back to local dialog…"));
             const res = await api.fetchApi("/dogking-tools/import_videos", {
               method: "POST",
@@ -1950,6 +1952,7 @@ class VideoSplitPanel {
         if (err?.code !== "upload_route_missing") {
           return this.flash(t("导入失败：", "Import failed: ") + (err?.message || err));
         }
+        if (!canFallbackToServerDialog()) return this.flash(uploadRouteMissingMessage());
         this.flash(t("服务端未更新，改用本机对话框…", "Server not updated; falling back to local dialog…"));
       }
       const res = await api.fetchApi("/dogking-tools/import_prompt_file", {

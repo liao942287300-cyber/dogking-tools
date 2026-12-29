@@ -38,6 +38,27 @@ export function browserFilePickerSupported() {
   return typeof document !== "undefined" && typeof window !== "undefined" && typeof FormData !== "undefined";
 }
 
+/**
+ * 旧后端没有 /upload_media 路由时，是否允许回退到服务端文件对话框。
+ * 只有访问地址是本机（ComfyUI 和浏览器在同一台机器）才回退；远程部署时
+ * 弹窗会开在部署机上，用户根本看不到，必须改为明确提示重启后端。
+ */
+export function canFallbackToServerDialog() {
+  try {
+    const host = String(window?.location?.hostname || "").toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  } catch (err) {
+    return false;
+  }
+}
+
+export function uploadRouteMissingMessage() {
+  return t(
+    "后端还没加载新的上传接口（/dogking-tools/upload_media），请完整重启 ComfyUI 后再试",
+    "The backend has not loaded the new upload endpoint (/dogking-tools/upload_media). Please restart ComfyUI and try again.",
+  );
+}
+
 function fileExt(name) {
   const s = String(name || "").toLowerCase();
   const i = s.lastIndexOf(".");
@@ -225,14 +246,20 @@ export async function legacyPick(api, route, { body = null, multiple = false } =
 
 export async function pickUploadOrFallback(api, options, serverFallback = null) {
   if (!browserFilePickerSupported()) {
-    if (typeof serverFallback === "function") return await serverFallback();
+    if (typeof serverFallback === "function" && canFallbackToServerDialog()) return await serverFallback();
+    if (typeof serverFallback === "function") throw uploadError(uploadRouteMissingMessage(), "upload_route_missing");
     return [];
   }
   try {
     return await pickAndUploadFiles(api, options);
   } catch (err) {
-    if (err?.code === "upload_route_missing" && typeof serverFallback === "function") {
-      return await serverFallback();
+    if (err?.code === "upload_route_missing") {
+      if (typeof serverFallback === "function" && canFallbackToServerDialog()) {
+        return await serverFallback();
+      }
+      if (typeof serverFallback === "function") {
+        throw uploadError(uploadRouteMissingMessage(), "upload_route_missing", err.status);
+      }
     }
     throw err;
   }
