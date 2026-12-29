@@ -2089,18 +2089,18 @@ class VideoSplitPanel {
       const local = Number(this.videoEl.currentTime) || Number(seg.start) || 0;
       return this.splitSegmentAt(this.active, local);
     }
-    let t = this.cursor;
-    if (t < 0) t = Number(this.videoEl.currentTime) || 0;
+    let pos = this.cursor;
+    if (pos < 0) pos = Number(this.videoEl.currentTime) || 0;
     if (!this.segments.length) {
       this.segments = [{ start: 0, end: this.duration, prompt: "", images: [] }];
     }
-    let idx = this.segments.findIndex((s) => t > s.start && t < s.end);
+    let idx = this.segments.findIndex((s) => pos > s.start && pos < s.end);
     if (idx < 0) idx = this.active;
     const seg = this.segments[idx];
-    if (!seg || t - seg.start < MIN_GAP || seg.end - t < MIN_GAP) {
-      t = (seg.start + seg.end) / 2;
+    if (!seg || pos - seg.start < MIN_GAP || seg.end - pos < MIN_GAP) {
+      pos = (seg.start + seg.end) / 2;
     }
-    this.splitAt(t);
+    this.splitAt(pos);
   }
 
   splitAt(t) {
@@ -2345,11 +2345,11 @@ class VideoSplitPanel {
 
       const head = document.createElement("div");
       head.className = "dk-vs-head";
-      const t = document.createElement("span");
-      t.className = "t";
+      const title = document.createElement("span");
+      title.className = "t";
       const dur = Math.max(0, (Number(seg.end) || 0) - (Number(seg.start) || 0));
       const tag = this.isMulti() && seg.name ? ` · ${this.shortName(seg.name)}` : "";
-      t.textContent = `#${i + 1}${tag}  ${fmt(seg.start)} – ${fmt(seg.end)}  (${dur.toFixed(2)}s)`;
+      title.textContent = `#${i + 1}${tag}  ${fmt(seg.start)} – ${fmt(seg.end)}  (${dur.toFixed(2)}s)`;
       const btnRef = document.createElement("button");
       btnRef.className = "dk-vs-refbtn" + (this.refOpen === i ? " on" : "");
       btnRef.textContent = t(`参考图 ${(seg.images || []).length}/6`, `Refs ${(seg.images || []).length}/6`);
@@ -2357,7 +2357,7 @@ class VideoSplitPanel {
       const btnDel = document.createElement("button");
       btnDel.className = "dk-vs-delbtn";
       btnDel.textContent = t("删除", "Delete");
-      head.append(t, btnRef, btnDel);
+      head.append(title, btnRef, btnDel);
 
       const prompt = document.createElement("textarea");
       prompt.className = "dk-vs-prompt";

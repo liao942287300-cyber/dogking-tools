@@ -1654,9 +1654,9 @@ class AudioSplitPanel {
   }
 
   splitAt(time) {
-    const t = Number(time);
-    if (!Number.isFinite(t)) return;
-    const idx = this.segments.findIndex((s) => t > s.start + MIN_GAP && t < s.end - MIN_GAP);
+    const pos = Number(time);
+    if (!Number.isFinite(pos)) return;
+    const idx = this.segments.findIndex((s) => pos > s.start + MIN_GAP && pos < s.end - MIN_GAP);
     if (idx < 0) {
       this.flash(t("这个位置切不开：太靠近已有切点（至少留 0.06 秒）", "Cannot cut here: too close to an existing cut (keep at least 0.06s)"));
       return;
@@ -1664,10 +1664,10 @@ class AudioSplitPanel {
     const seg = this.segments[idx];
     // 切开后新出现的右半段不继承参考图：本段的图是配给「这一段画面」的，
     // 复制到两段等于凭空多出一段用同一批参考的画面，用户得自己删一半
-    const right = { start: t, end: seg.end, prompt: "", images: [] };
-    seg.end = t;
+    const right = { start: pos, end: seg.end, prompt: "", images: [] };
+    seg.end = pos;
     this.segments.splice(idx + 1, 0, right);
-    this.cursor = t;
+    this.cursor = pos;
     this.setActive(idx, false);
     this.commit();
     this.renderList();
