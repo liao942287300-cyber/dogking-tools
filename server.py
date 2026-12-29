@@ -599,6 +599,40 @@ def _ffmpeg_exe():
     return "ffmpeg"
 
 
+def _resolve_video_proxy_source(path):
+    """
+    _video_proxy_for 的输入解析：兼容外部相对路径，也接受已校验过的 input 内绝对路径。
+
+    video_info / video_file 会先用 resolve_audio_path 把相对路径解析成绝对路径，
+    再把结果交给 _video_proxy_for；这里不能再次调用只认相对路径的 resolve_audio_path，
+    否则会一直报“找不到视频文件”并退回原片。绝对路径仍然只放行 input 目录内的视频，
+    防止内部函数被误用成任意文件读取。
+    """
+    from .nodes import _input_directory
+    from .video_split import VIDEO_EXTENSIONS, resolve_audio_path
+
+    raw = str(path or "")
+    if not raw or "\x00" in raw:
+        return ""
+    if not os.path.isabs(raw):
+        return resolve_audio_path(raw)
+    if raw.startswith(("/", "\\")):
+        return ""
+    root = _input_directory()
+    real = os.path.realpath(raw)
+    try:
+        inside = os.path.commonpath([
+            os.path.normcase(root), os.path.normcase(real)
+        ]) == os.path.normcase(root)
+    except ValueError:
+        inside = False
+    if not inside or not os.path.isfile(real):
+        return ""
+    if os.path.splitext(real)[1].lower() not in VIDEO_EXTENSIONS:
+        return ""
+    return real
+
+
 def _video_proxy_for(path):
     """
     给面板预览生成 1080p / 24fps 代理，按 (路径, mtime, size) 缓存。
@@ -606,9 +640,9 @@ def _video_proxy_for(path):
     返回 (预览路径, 是否真的转码)。源片已经 <=1920 长边且本来就是 24fps 时直接返回原文件，
     避免无意义地重编码；4K60、竖拍 60fps 这类会转成最长边 1920、24fps 的 H.264。
     """
-    from .video_split import probe_video, resolve_audio_path
+    from .video_split import probe_video
 
-    resolved = resolve_audio_path(path)
+    resolved = _resolve_video_proxy_source(path)
     if not resolved:
         raise FileNotFoundError("找不到视频文件")
 
