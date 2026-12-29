@@ -19,6 +19,10 @@
 
 import { drawBadge, setWidgetVisible, moveWidgetAfter } from "./lib/ui.js";
 import { t } from "./lib/i18n.js";
+import {
+  pickBrowserFiles, filterBrowserFiles, sortBrowserFiles, uploadToInput,
+  IMAGE_EXTENSIONS,
+} from "./lib/browser-files.js";
 
 // T03：PromptVault 的两个新节点（图片+提示词 / 词库）。
 // 它们各自在模块内 app.registerExtension，这里只负责把模块加载进来。
@@ -107,16 +111,34 @@ function boot() {
         const pathWidget = find("文件路径");
         if (pathWidget) {
           const btn = node.addWidget("button", t("选择文件", "Select File"), null, async () => {
+            const applyPath = (p) => {
+              if (!p) return;
+              pathWidget.value = p;
+              if (typeof pathWidget.callback === "function") pathWidget.callback(p);
+              node.setDirtyCanvas?.(true, true);
+              refreshTotal(node, p);
+            };
             try {
-              const res = await api.fetchApi("/dogking-tools/select_file", { method: "POST" });
-              const data = await res.json();
-              if (data?.path) {
-                pathWidget.value = data.path;
-                if (typeof pathWidget.callback === "function") pathWidget.callback(data.path);
-                node.setDirtyCanvas?.(true, true);
-                refreshTotal(node, data.path);
-              } else if (data?.error) {
-                alert(t("打开文件选择框失败：\n", "Failed to open file dialog:\n") + data.error);
+              const picked = await pickBrowserFiles({ accept: ".txt,.csv,text/plain,text/csv", multiple: false });
+              if (!picked.length) return;
+              const files = filterBrowserFiles(picked, [".txt", ".csv"]);
+              if (!files.length) {
+                alert(t("不支持的文件类型（只支持 txt / csv）", "Unsupported file type (txt / csv only)"));
+                return;
+              }
+              try {
+                const up = await uploadToInput(api, files[0], "prompt");
+                applyPath(up.path);
+              } catch (err) {
+                if (err?.code !== "upload_route_missing") throw err;
+                // 旧后端还没有 /upload_media：退回服务端文件对话框
+                const res = await api.fetchApi("/dogking-tools/select_file", { method: "POST" });
+                const data = await res.json();
+                if (data?.path) {
+                  applyPath(data.path);
+                } else if (data?.error) {
+                  alert(t("打开文件选择框失败：\n", "Failed to open file dialog:\n") + data.error);
+                }
               }
             } catch (err) {
               alert(t("请求失败：", "Request failed: ") + err);
@@ -338,7 +360,7 @@ function boot() {
           };
 
           const btn = node.addWidget("button", t("选择文件夹", "Select Folder"), null, async () => {
-            try {
+            const legacySelectFolder = async () => {
               const res = await api.fetchApi("/dogking-tools/select_folder", { method: "POST" });
               const data = await res.json();
               if (data?.path) {
@@ -348,6 +370,47 @@ function boot() {
               } else if (data?.error) {
                 alert(t("打开文件夹选择框失败：\n", "Failed to open folder dialog:\n") + data.error);
               }
+            };
+            try {
+              const picked = await pickBrowserFiles({ directory: true, multiple: true });
+              if (!picked.length) return;
+              const files = sortBrowserFiles(filterBrowserFiles(picked, IMAGE_EXTENSIONS));
+              if (!files.length) {
+                alert(t("文件夹里没有图片", "No images in folder"));
+                return;
+              }
+              const uploaded = [];
+              node.dogkingUploadError = "";
+              for (let i = 0; i < files.length; i += 1) {
+                const file = files[i];
+                if (node.dkDrop?.head) {
+                  node.dkDrop.head.textContent = t(
+                    `上传中 ${i + 1}/${files.length} …`, `Uploading ${i + 1}/${files.length} ...`);
+                }
+                try {
+                  const up = await uploadToInput(api, file, "image");
+                  if (up?.path && !uploaded.includes(up.path)) uploaded.push(up.path);
+                } catch (err) {
+                  if (err?.code === "upload_route_missing") {
+                    await legacySelectFolder();
+                    return;
+                  }
+                  console.warn("[dogking-tools] 上传失败", file?.name, err);
+                  node.dogkingUploadError = t(
+                    `上传 ${file?.name || "图片"} 失败：${err}`, `Failed to upload ${file?.name || "image"}: ${err}`);
+                }
+              }
+              if (!uploaded.length) {
+                refreshImageTotal(node);
+                return;
+              }
+              // 浏览器拿不到服务端文件夹路径：把该文件夹的图片上传后写进手动列表。
+              // 清空旧的文件夹路径，避免本地旧目录继续参与扫描。
+              folderWidget.value = "";
+              node.dogkingStatus = "";
+              setManualList(node, uploaded);
+              refreshImageTotal(node);
+              node.setDirtyCanvas?.(true, true);
             } catch (err) {
               alert(t("请求失败：", "Request failed: ") + err);
             }

@@ -12,6 +12,11 @@
 
 import { skinGlassNode } from "../lib/glass-node.js";
 import { t } from "../lib/i18n.js";
+import {
+  pickBrowserFiles, filterBrowserFiles, sortBrowserFiles, uploadToInput,
+  pickUploadOrFallback, legacyPick, pickImagePaths,
+  VIDEO_ACCEPT, VIDEO_EXTENSIONS, PROMPT_ACCEPT, PROMPT_EXTENSIONS,
+} from "../lib/browser-files.js";
 
 const comfyAPI = window.comfyAPI || {};
 const app = comfyAPI.app?.app;
@@ -31,7 +36,12 @@ const PROMPT_MIN_H = 34;
 const PROMPT_MAX_H = 200;
 const GLOBAL_MAX_H = 120;
 // 旧工作流的 widgets_values 按位置存，改 widget 顺序必须做一次重排，否则整排值串位。
-// v2 = 自动连续挪到输出模式下面、画面比例挪到一采像素上面。
+// v3 = 分辨率改用与数字人节点一致的「比例 + 放大倍率 + 二采MP挡位」快速选择器。
+const WIDGET_ORDER_V3 = [
+  "视频路径", "输出模式", "自动连续", "当前段", "续接开关", "续接帧数",
+  "比例", "放大倍率", "二采MP挡位", "分段数据", "参考图数据", "全局提示词",
+  "分段视频数据", "参考短边", "参考视频像素",
+];
 const WIDGET_ORDER_V2 = [
   "视频路径", "输出模式", "自动连续", "当前段", "续接开关", "续接帧数",
   "画面比例", "一采像素", "分段数据", "参考图数据", "全局提示词",
@@ -43,6 +53,58 @@ const WIDGET_ORDER_V1 = [
   "分段视频数据", "自动连续", "参考短边", "参考视频像素",
 ];
 
+const DEFAULT_RATIO = "16:9";
+const DEFAULT_SCALE = "2×";
+const DEFAULT_TIER = "2.359M · 2048×1152";
+const RES_PRESET_URL = "/dogking-tools/resolution_presets";
+let RES_PRESET_DATA = null;
+let RES_PRESET_PROMISE = null;
+
+function loadResolutionPresets() {
+  if (RES_PRESET_DATA) return Promise.resolve(RES_PRESET_DATA);
+  if (RES_PRESET_PROMISE) return RES_PRESET_PROMISE;
+  RES_PRESET_PROMISE = api.fetchApi(RES_PRESET_URL)
+    .then((res) => res.ok ? res.json() : Promise.reject(new Error("HTTP " + res.status)))
+    .then((data) => {
+      RES_PRESET_DATA = data;
+      return data;
+    })
+    .catch((err) => {
+      RES_PRESET_PROMISE = null;
+      console.warn("[dogking-tools] 分辨率搭配表加载失败", err);
+      return null;
+    });
+  return RES_PRESET_PROMISE;
+}
+
+function findWidget(node, name) {
+  return (node?.widgets || []).find((w) => w && w.name === name) || null;
+}
+
+function setComboOptions(node, widget, values, preferred) {
+  if (!widget || !Array.isArray(values) || !values.length) return;
+  widget.options = widget.options || {};
+  widget.options.values = values.slice();
+  const old = widget.value;
+  if (values.includes(preferred)) widget.value = preferred;
+  else if (values.includes(old)) widget.value = old;
+  else widget.value = values[0];
+  node.setDirtyCanvas?.(true, true);
+}
+
+function syncResolutionTierOptions(node, preferred) {
+  const ratioW = findWidget(node, "比例");
+  const scaleW = findWidget(node, "放大倍率");
+  const tierW = findWidget(node, "二采MP挡位");
+  if (!ratioW || !tierW || !RES_PRESET_DATA) return;
+  const ratio = String(ratioW.value || DEFAULT_RATIO);
+  const scale = String(scaleW?.value || DEFAULT_SCALE);
+  const scaleTable = RES_PRESET_DATA.by_scale?.[scale] || {};
+  const labels = scaleTable[ratio] || [];
+  if (!labels.length) return;
+  setComboOptions(node, tierW, labels, preferred);
+}
+
 function legacyWidgetOrder(count) {
   if (count >= 15) return WIDGET_ORDER_V1;
   if (count >= 10) return WIDGET_ORDER_V1.slice(0, count);  // 10/11 = 旧版前 N 个（没有自动连续/参考短边）
@@ -50,14 +112,30 @@ function legacyWidgetOrder(count) {
 }
 
 /** 把旧顺序的 widgets_values 按名字搬到新顺序；缺的 widget 用当前默认值。 */
-function remapLegacyWidgetValues(node, values) {
-  const source = legacyWidgetOrder(values.length);
-  if (!source) return values;
-  return WIDGET_ORDER_V2.map((name) => {
-    const idx = source.indexOf(name);
-    if (idx >= 0 && idx < values.length) return values[idx];
-    const w = (node.widgets || []).find((x) => x.name === name);
-    return w ? w.value : "";
+function remapLegacyWidgetValues(node, values, source) {
+  const order = source || legacyWidgetOrder(values.length);
+  if (!order) return values;
+  const pick = (name) => {
+    const idx = order.indexOf(name);
+    return idx >= 0 && idx < values.length ? values[idx] : undefined;
+  };
+  const oldRatio = pick("画面比例") ?? pick("比例");
+  const ratioNames = RES_PRESET_DATA?.ratios || ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"];
+  const ratio = ratioNames.includes(String(oldRatio)) ? String(oldRatio) : DEFAULT_RATIO;
+  const defaultOf = (name, fallback = "") => {
+    const w = findWidget(node, name);
+    return w ? w.value : fallback;
+  };
+  return WIDGET_ORDER_V3.map((name) => {
+    if (name === "比例") return ratio;
+    if (name === "放大倍率") return pick("放大倍率") ?? DEFAULT_SCALE;
+    if (name === "二采MP挡位") return pick("二采MP挡位") ?? defaultOf(name, DEFAULT_TIER);
+    const old = pick(name);
+    if (old !== undefined) return old;
+    if (name === "分段数据" || name === "参考图数据" || name === "全局提示词" || name === "分段视频数据") {
+      return defaultOf(name, "");
+    }
+    return defaultOf(name, "");
   });
 }
 // 后端 video_split.py 里的 EVENT_VIDEO_NEXT，必须一字不差
@@ -1113,10 +1191,16 @@ class VideoSplitPanel {
 
   async pickVideo() {
     try {
-      const res = await api.fetchApi("/dogking-tools/select_video", { method: "POST" });
-      const data = await res.json();
-      if (data?.error) return this.flash(data.error);
-      if (!data?.path) return;
+      const picked = await pickUploadOrFallback(api, {
+        kind: "video",
+        accept: VIDEO_ACCEPT,
+        extensions: VIDEO_EXTENSIONS,
+        multiple: false,
+        onProgress: (i, total, file) => this.flash(
+          t(`上传中 ${i}/${total}：${file.name}`, `Uploading ${i}/${total}: ${file.name}`)),
+      }, () => legacyPick(api, "/dogking-tools/select_video"));
+      const path = String(picked?.[0]?.path || "");
+      if (!path) return;
       // 选了母片 = 退出分段视频模式；先把片段和旧时间轴清掉，再载入母片
       if (this.clips.length) {
         this.clips = [];
@@ -1129,7 +1213,7 @@ class VideoSplitPanel {
       this.promptFile = "";
       if (this.promptEl) this.promptEl.textContent = t("未导入提示词文件", "No prompt file imported");
       this.lastSig = "";
-      this.writeWidget("视频路径", data.path);
+      this.writeWidget("视频路径", path);
       await this.loadVideo(true);
     } catch (err) {
       this.flash(t("选择视频失败：", "Failed to select video: ") + err);
@@ -1753,17 +1837,52 @@ class VideoSplitPanel {
   async importVideos(mode) {
     const folder = mode === "folder";
     try {
-      this.flash(folder ? t("选择分段视频文件夹…（弹窗在电脑桌面上）", "Select segment-video folder… (dialog on your desktop)") : t("选择分段视频（可多选）…", "Select segment videos (multi-select)…"));
-      const res = await api.fetchApi("/dogking-tools/import_videos", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: folder ? "folder" : "files" }),
+      this.flash(folder ? t("选择分段视频文件夹…", "Select segment-video folder…") : t("选择分段视频（可多选）…", "Select segment videos (multi-select)…"));
+      const pickedFiles = await pickBrowserFiles({
+        accept: folder ? "" : VIDEO_ACCEPT,
+        multiple: !folder,
+        directory: folder,
       });
-      const data = await res.json();
-      if (data?.error) return this.flash(t("导入失败：", "Import failed: ") + data.error);
-      if (data?.canceled || data?.cancelled) return this.flash(t("已取消", "Cancelled"));
-      if (!data?.clips?.length && !data?.errors?.length) return this.flash(t("已取消（没有选中视频）", "Cancelled (no video selected)"));
-      this.applyClips(data?.clips || [], data?.errors || []);
+      if (!pickedFiles.length) return this.flash(t("已取消（没有选中视频）", "Cancelled (no video selected)"));
+      let files = filterBrowserFiles(pickedFiles, VIDEO_EXTENSIONS);
+      if (!files.length) return this.flash(t("没选中支持的视频文件", "No supported video files selected"));
+      files = sortBrowserFiles(files).slice(0, MAX_CLIPS);
+
+      const clips = [];
+      const errors = [];
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i];
+        this.flash(t(`上传分段视频 ${i + 1}/${files.length}：${file.name}`, `Uploading segment video ${i + 1}/${files.length}: ${file.name}`));
+        try {
+          const up = await uploadToInput(api, file, "video", { probe: true });
+          clips.push({
+            path: String(up.path || ""),
+            name: String(file.name || up.name || baseName(up.path)),
+            duration: Number(up.duration) || 0,
+          });
+        } catch (err) {
+          if (err?.code === "upload_route_missing") {
+            this.flash(t("服务端未更新，改用本机对话框…", "Server not updated; falling back to local dialog…"));
+            const res = await api.fetchApi("/dogking-tools/import_videos", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ mode: folder ? "folder" : "files" }),
+            });
+            const data = await res.json();
+            if (data?.error) return this.flash(t("导入失败：", "Import failed: ") + data.error);
+            if (data?.canceled || data?.cancelled) return this.flash(t("已取消", "Cancelled"));
+            if (!data?.clips?.length && !data?.errors?.length) return this.flash(t("已取消（没有选中视频）", "Cancelled (no video selected)"));
+            this.applyClips(data?.clips || [], data?.errors || []);
+            return;
+          }
+          errors.push(`${file.name || t("视频", "video")}：${err?.message || err}`);
+        }
+      }
+      if (!clips.length) {
+        return this.flash(t("导入失败：", "Import failed: ") + (errors[0] || t("没有读到可用视频", "No usable videos")));
+      }
+      this.applyClips(clips, errors);
+      for (const item of errors.slice(0, 5)) console.warn("[dogking-tools] 分段视频读取失败", item);
     } catch (err) {
       this.flash(t("导入分段视频失败：", "Failed to import segment videos: ") + err);
     }
@@ -1819,10 +1938,24 @@ class VideoSplitPanel {
     try {
       this.flush();
       const clips = this.clips.map((clip) => ({ path: clip.path, name: clip.name }));
+      const picked = await pickBrowserFiles({ accept: PROMPT_ACCEPT, multiple: false });
+      if (!picked.length) return this.flash(t("已取消", "Cancelled"));
+      const files = filterBrowserFiles(picked, PROMPT_EXTENSIONS);
+      if (!files.length) return this.flash(t("没选中支持的提示词文件", "No supported prompt file selected"));
+      let path = "";
+      try {
+        const up = await uploadToInput(api, files[0], "prompt");
+        path = String(up.path || "");
+      } catch (err) {
+        if (err?.code !== "upload_route_missing") {
+          return this.flash(t("导入失败：", "Import failed: ") + (err?.message || err));
+        }
+        this.flash(t("服务端未更新，改用本机对话框…", "Server not updated; falling back to local dialog…"));
+      }
       const res = await api.fetchApi("/dogking-tools/import_prompt_file", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: "", clips }),
+        body: JSON.stringify({ path, clips }),
       });
       const data = await res.json();
       if (data?.error) return this.flash(t("导入失败：", "Import failed: ") + data.error);
@@ -2693,18 +2826,15 @@ class VideoSplitPanel {
     const room = MAX_REFS - this.globalRefs.length + (replacing ? 1 : 0);
     if (room <= 0) return this.flash(t("全局参考图已经 6 张了", "Global reference images already at 6"));
     try {
-      const res = await api.fetchApi("/dogking-tools/select_images", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ max: room }),
+      const picked = await pickImagePaths(api, {
+        max: room,
+        onProgress: (i, total, file) => this.flash(
+          t(`上传中 ${i}/${total}：${file.name}`, `Uploading ${i}/${total}: ${file.name}`)),
       });
-      const data = await res.json();
-      if (data?.error) return this.flash(data.error);
-      const picked = cleanPaths(data?.paths || [], room);
-      if (!picked.length) return;
-      if (replacing) this.globalRefs[index] = picked[0];
-      else this.globalRefs[index] = picked[0];
-      const rest = picked.slice(1);
+      const paths = cleanPaths(picked, room);
+      if (!paths.length) return;
+      this.globalRefs[index] = paths[0];
+      const rest = paths.slice(1);
       this.globalRefs = cleanPaths(this.globalRefs.concat(rest));
       this.writeRefs();
       this.refreshCanvas();
@@ -2912,14 +3042,12 @@ class VideoSplitPanel {
     const room = MAX_REFS - list.length;
     if (room <= 0) return this.flash(t("这一段已经 6 张了", "This segment already has 6 images"));
     try {
-      const res = await api.fetchApi("/dogking-tools/select_images", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ max: room }),
+      const pickedPaths = await pickImagePaths(api, {
+        max: room,
+        onProgress: (i, total, file) => this.flash(
+          t(`上传中 ${i}/${total}：${file.name}`, `Uploading ${i}/${total}: ${file.name}`)),
       });
-      const data = await res.json();
-      if (data?.error) return this.flash(data.error);
-      const picked = cleanPaths(data?.paths || [], room);
+      const picked = cleanPaths(pickedPaths, room);
       if (!picked.length) return;
       if (scope === "global") {
         this.globalRefs = cleanPaths(this.globalRefs.concat(picked));
@@ -2946,14 +3074,12 @@ class VideoSplitPanel {
     const room = MAX_REFS - (seg.images || []).length + (replacing ? 1 : 0);
     if (room <= 0) return this.flash(t("这一段已经 6 张了", "This segment already has 6 images"));
     try {
-      const res = await api.fetchApi("/dogking-tools/select_images", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ max: room }),
+      const pickedPaths = await pickImagePaths(api, {
+        max: room,
+        onProgress: (i, total, file) => this.flash(
+          t(`上传中 ${i}/${total}：${file.name}`, `Uploading ${i}/${total}: ${file.name}`)),
       });
-      const data = await res.json();
-      if (data?.error) return this.flash(data.error);
-      const picked = cleanPaths(data?.paths || [], room);
+      const picked = cleanPaths(pickedPaths, room);
       if (!picked.length) return;
       const imgs = (seg.images || []).slice();
       imgs[index] = picked[0];
@@ -3152,13 +3278,17 @@ if (app && api) {
         const node = this;
 
         // 旧工作流没有版本标记：读盘时先按旧顺序把 widgets_values 搬回新顺序。
-        // 新工作流序列化时写 v2，之后就不再搬。
+        // 新工作流序列化时写 v3，之后就不再搬。
         const prevConfigure = node.configure;
         node.configure = function (info) {
           try {
             if (info && Array.isArray(info.widgets_values)
-                && info.properties?.dogking_widget_order !== "v2") {
-              info.widgets_values = remapLegacyWidgetValues(node, info.widgets_values);
+                && info.properties?.dogking_widget_order !== "v3") {
+              const source = info.properties?.dogking_widget_order === "v2"
+                ? WIDGET_ORDER_V2
+                : legacyWidgetOrder(info.widgets_values.length);
+              info.widgets_values = remapLegacyWidgetValues(node, info.widgets_values, source);
+              info.properties = Object.assign({}, info.properties, { dogking_widget_order: "v3" });
             }
           } catch (err) { /* 搬不动就按 ComfyUI 原逻辑读 */ }
           return prevConfigure?.apply(this, arguments);
@@ -3166,7 +3296,7 @@ if (app && api) {
         const prevSerialize = node.serialize;
         node.serialize = function () {
           const data = prevSerialize?.apply(this, arguments) || {};
-          data.properties = Object.assign({}, data.properties, { dogking_widget_order: "v2" });
+          data.properties = Object.assign({}, data.properties, { dogking_widget_order: "v3" });
           return data;
         };
 
@@ -3235,7 +3365,15 @@ if (app && api) {
           p.loadVideo(true);
         });
         hook("自动连续", () => node.dkVideo?.updateExecInfo());
-        hook("一采像素", () => node.dkVideo?.updateExecInfo());
+        hook("比例", (n) => {
+          syncResolutionTierOptions(n);
+          n.dkVideo?.updateExecInfo();
+        });
+        hook("放大倍率", (n) => {
+          syncResolutionTierOptions(n);
+          n.dkVideo?.updateExecInfo();
+        });
+        loadResolutionPresets().then(() => syncResolutionTierOptions(node));
         // 参考短边：widget 是唯一真源，画布上的「短边 N px」跟着它走
         hook("参考短边", (n, value) => {
           const p = n.dkVideo;
@@ -3285,6 +3423,10 @@ if (app && api) {
         setTimeout(() => {
           if (this.dkVideo) this.dkVideo.restore();
           syncContinuationWidgets(this);
+          loadResolutionPresets().then(() => {
+            syncResolutionTierOptions(this);
+            this.setDirtyCanvas?.(true, true);
+          });
           try {
             const need = this.computeSize();
             if (need[1] > this.size[1]) this.setSize([Math.max(960, this.size[0]), need[1]]);

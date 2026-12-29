@@ -519,6 +519,9 @@
       },
       "22": {
         "name": "Image 6"
+      },
+      "23": {
+        "name": "Scale"
       }
     }
   },
@@ -627,39 +630,6 @@
       }
     }
   },
-  "DogkingMatchAspectSize": {
-    "display_name": "H3 Match Aspect Size (dogking-tools)",
-    "description": "Computes target width/height with the same aspect ratio and multiples of 32 from the source size.",
-    "inputs": {
-      "源宽度": {
-        "name": "Source Width",
-        "tooltip": "Width from the generation stage (first-pass output width); updates automatically when aspect ratio changes."
-      },
-      "源高度": {
-        "name": "Source Height",
-        "tooltip": "Height from the generation stage."
-      },
-      "目标像素_百万": {
-        "name": "Target Megapixels",
-        "tooltip": "Desired final output megapixels; affects candidate selection only, not aspect ratio."
-      },
-      "最大比例误差(%)": {
-        "name": "Max Aspect Error (%)",
-        "tooltip": "Percentage: 0.5 allows 0.5% error (not 50%). Approximate candidates are first filtered to 32-grid sizes within this error, then the closest pixel count to the target is chosen. If no candidate exists, strict sizes are used (zero error, but only 32p*k x 32q*k sizes, so pixel count may jump a lot)."
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "Width"
-      },
-      "1": {
-        "name": "Height"
-      },
-      "2": {
-        "name": "Info"
-      }
-    }
-  },
   "DogkingManagerCleanup": {
     "display_name": "Unload Models / Clear Cache (dogking-tools)",
     "description": "Same as the two ComfyUI Manager cleanup buttons: Unload Models only unloads models; Unload Models + Clear Node Cache also clears node execution caches and frees VRAM/RAM.",
@@ -715,16 +685,17 @@
         "name": "Continuation Frames",
         "tooltip": "Overlap frames between segments (24fps). Automatically aligned to 17k+5 (5 / 22 / 39...). 0 = no continuation."
       },
-      "画面比例": {
+      "比例": {
         "name": "Aspect Ratio",
-        "tooltip": "Source Aspect Ratio follows the input video; or fix 1:1 / 16:9 / 9:16 etc. Width and height are aligned to 32.",
-        "options": {
-          "源视频比例": "Source Aspect Ratio"
-        }
+        "tooltip": "Generation canvas aspect ratio; switching filters the Second-Pass MP options for the current scale and ratio."
       },
-      "一采像素": {
-        "name": "First-Pass Megapixels",
-        "tooltip": "First-pass target megapixels for the generation canvas; width and height are aligned to 32. This is the generation size, not the reference-video decode size (see Reference Video Megapixels). Default 0.7M; 9:16 is about 608x1088 and 1:1 is about 832x832."
+      "放大倍率": {
+        "name": "Scale",
+        "tooltip": "1.5x or 2x; second-pass width/height = first-pass width/height x scale, all aligned to 32."
+      },
+      "二采MP挡位": {
+        "name": "Second-Pass MP",
+        "tooltip": "Second-pass megapixel presets filtered by the current scale and aspect ratio; exact first/second-pass dimensions are stored in the preset."
       },
       "分段数据": {
         "name": "Segment Data",
@@ -737,10 +708,6 @@
       "全局提示词": {
         "name": "Global Prompt",
         "tooltip": "Internal field: panel global prompt; per-segment prompts override it."
-      },
-      "二采像素": {
-        "name": "Second-Pass Megapixels",
-        "tooltip": "Second-pass target megapixels. 0.00 = no upscale and reuse the first-pass size; passed through unchanged."
       },
       "分段视频数据": {
         "name": "Segment Videos Data",
@@ -821,32 +788,31 @@
       },
       "21": {
         "name": "Image 6"
+      },
+      "22": {
+        "name": "Scale"
       }
     }
   },
   "DogkingH3RefHub": {
     "display_name": "H3 Reference Hub (dogking-tools)",
-    "description": "H3 all-in-one reference hub: first-pass resolution (aspect / megapixels / alignment), second-pass output megapixels, reference short edge, video duration/frame count, and prompt, plus 9 reference image slots, 3 reference audio slots, 1 reference video slot and 1 continuation video slot. Every slot has an independent enable switch (disabled outputs None). Continuation video can take the last 5 / 22 / 39 frames with an independent switch. The node has a single Reference Bundle output; connect it to H3 Output Splitter to expand 20 base outputs + 1 VIDEO with audio + continuation frame / frame count / continuation flag.",
+    "description": "H3 all-in-one reference hub: first/second-pass resolution via shared aspect ratio + scale + second-pass MP preset, reference short edge, video duration/frame count, and prompt, plus 9 reference image slots, 3 reference audio slots, 1 reference video slot and 1 continuation video slot. Every slot has an independent enable switch (disabled outputs None). Continuation video can take the last 5 / 22 / 39 frames with an independent switch. The node has a single Reference Bundle output; connect it to H3 Output Splitter to expand 20 base outputs + 1 VIDEO with audio + continuation frame / frame count / continuation flag + Scale FLOAT.",
     "inputs": {
       "提示词": {
         "name": "Prompt",
         "tooltip": "Connect directly to MiniMaxH3ReferenceToVideo prompt; <Picture i> / <Video k> / <Audio j> are numbered by enabled order."
       },
-      "画面比例": {
+      "比例": {
         "name": "Aspect Ratio",
-        "tooltip": "First-pass aspect ratio; first-pass width/height follow it, and second-pass scales from the actual first-pass aspect ratio."
+        "tooltip": "First-pass / second-pass aspect ratio; switching filters the Second-Pass MP options for that ratio."
       },
-      "一采像素": {
-        "name": "First-Pass Megapixels",
-        "tooltip": "First-pass target megapixels, measured in 1024*1024 units, matching the official ResolutionSelector. Default 0.6."
+      "放大倍率": {
+        "name": "Scale",
+        "tooltip": "1.5x or 2x; second-pass width/height = first-pass width/height x scale, all aligned to 32."
       },
-      "对齐倍数": {
-        "name": "Alignment Multiple",
-        "tooltip": "First-pass width/height alignment multiple (official ResolutionSelector multiple). Default 32."
-      },
-      "二采像素": {
-        "name": "Second-Pass Megapixels",
-        "tooltip": "Final output megapixels; computes second-pass width/height as multiples of 32. 0 = no upscale and second-pass reuses first-pass size."
+      "二采MP挡位": {
+        "name": "Second-Pass MP",
+        "tooltip": "Second-pass megapixel presets filtered by the current scale and aspect ratio; exact first/second-pass dimensions come from the shared preset table."
       },
       "参考短边": {
         "name": "Reference Short Edge",
@@ -869,11 +835,11 @@
   },
   "DogkingH3RefHubOut": {
     "display_name": "H3 Output Splitter (dogking-tools)",
-    "description": "Connects to the single Reference Bundle output of H3 Reference Hub and splits out prompt / first-pass size / second-pass size / frame count / reference images 1-9 / reference audio 1-3 / reference video / video audio, plus a reference video WITH AUDIO VIDEO output, continuation frame IMAGE (last 5/22/39 frames), continuation frame count INT, and continuation BOOLEAN.",
+    "description": "Connects to the Reference Bundle output of H3 Reference Hub and splits out prompt / first-pass size / second-pass size / frame count / reference images 1-9 / reference audio 1-3 / reference video / video audio, plus a reference video WITH AUDIO VIDEO output, continuation frame IMAGE (last 5/22/39 frames), continuation frame count INT, continuation BOOLEAN, and pass-through Scale FLOAT (2.0 / 1.5).",
     "inputs": {
       "参考包": {
         "name": "Reference Bundle",
-        "tooltip": "Connect the single output of H3 Reference Hub; this node splits the bundle into 24 outputs (20 base + VIDEO with audio + 3 continuation outputs)."
+        "tooltip": "Connect the Reference Bundle output of H3 Reference Hub; this node splits the bundle into 25 outputs (20 base + VIDEO with audio + 3 continuation outputs + Scale)."
       }
     },
     "outputs": {
@@ -948,6 +914,9 @@
       },
       "23": {
         "name": "Should Continue"
+      },
+      "24": {
+        "name": "Scale"
       }
     }
   }

@@ -34,6 +34,10 @@
 
 import { skinGlassNode } from "../lib/glass-node.js";
 import { t } from "../lib/i18n.js";
+import {
+  pickUploadOrFallback, legacyPick, pickImagePaths,
+  AUDIO_ACCEPT, AUDIO_MEDIA_EXTENSIONS,
+} from "../lib/browser-files.js";
 
 const comfyAPI = window.comfyAPI || {};
 const app = comfyAPI.app?.app;
@@ -2252,20 +2256,15 @@ class AudioSplitPanel {
     this.flash(t(`第 ${segIndex + 1} 段参考图 ${seg.images.length} 张（覆盖全局）`, `Segment ${segIndex + 1} refs ${seg.images.length} (override global)`));
   }
 
-  /** 弹多选对话框。失败 / 取消都返回空数组，调用方不用管错误分支 */
+  /** 浏览器选图并上传；失败 / 取消都返回空数组，调用方不用管错误分支 */
   async askImages(max) {
     try {
-      const res = await api.fetchApi("/dogking-tools/select_images", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ max }),
+      const paths = await pickImagePaths(api, {
+        max,
+        onProgress: (i, total, file) => this.flash(
+          t(`上传中 ${i}/${total}：${file.name}`, `Uploading ${i}/${total}: ${file.name}`)),
       });
-      const data = await res.json();
-      if (data?.error) {
-        this.flash(data.error);
-        return [];
-      }
-      return cleanPaths(data?.paths);
+      return cleanPaths(paths);
     } catch (err) {
       this.flash(t("选择参考图失败：", "Failed to select reference images: ") + err);
       return [];
@@ -2295,14 +2294,17 @@ class AudioSplitPanel {
 
   async pickAudio() {
     try {
-      const res = await api.fetchApi("/dogking-tools/select_audio", { method: "POST" });
-      const data = await res.json();
-      if (data?.error) {
-        this.flash(data.error);
-        return;
-      }
-      if (!data?.path) return;
-      this.writeWidget("文件路径", data.path);
+      const picked = await pickUploadOrFallback(api, {
+        kind: "audio",
+        accept: AUDIO_ACCEPT,
+        extensions: AUDIO_MEDIA_EXTENSIONS,
+        multiple: false,
+        onProgress: (i, total, file) => this.flash(
+          t(`上传中 ${i}/${total}：${file.name}`, `Uploading ${i}/${total}: ${file.name}`)),
+      }, () => legacyPick(api, "/dogking-tools/select_audio"));
+      const path = String(picked?.[0]?.path || "");
+      if (!path) return;
+      this.writeWidget("文件路径", path);
       await this.loadPeaks(true);
     } catch (err) {
       this.flash(t("选择音频/视频失败：", "Failed to select audio/video: ") + err);

@@ -942,12 +942,12 @@ class DogkingAudioSplit:
         "AUDIO", "STRING", "INT", "INT", "FLOAT", "AUDIO",
         "INT", "INT", "INT", "FLOAT", "INT", "BOOLEAN",
         "INT", "INT", "INT", "INT", "STRING",
-    ) + ("IMAGE",) * MAX_REFS
+    ) + ("IMAGE",) * MAX_REFS + ("FLOAT",)
     RETURN_NAMES = (
         "音频", "提示词", "段序号", "段数", "本段时长", "选区音频",
         "生成长度", "有效帧数", "裁剪起点", "音频起点", "续接帧数", "有上一段",
         "一采宽", "一采高", "二采宽", "二采高", "分辨率说明",
-    ) + tuple("图%d" % (i + 1) for i in range(MAX_REFS))
+    ) + tuple("图%d" % (i + 1) for i in range(MAX_REFS)) + ("放大倍率",)
     FUNCTION = "split"
     CATEGORY = "dogking-tools"
     DESCRIPTION = (
@@ -1069,7 +1069,7 @@ class DogkingAudioSplit:
                 piece, prompt, index + 1, out_total, duration, 选区音频,
                 gen_length, valid_frames, crop_start, audio_start, overlap, has_prev,
                 res_row["one_w"], res_row["one_h"], res_row["two_w"], res_row["two_h"], res_note,
-            ) + ref_outs,
+            ) + ref_outs + (float(res_row["scale_value"]),),
         }
 
     @staticmethod

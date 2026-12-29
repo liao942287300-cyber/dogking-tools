@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 from aiohttp import web
 
@@ -805,6 +806,159 @@ async def select_images(request):
         return web.json_response({"paths": [], "error": "File dialog failed"})
     finally:
         _dialog_busy.release()
+
+
+def _upload_media_spec(kind):
+    """按上传类型返回 (子目录, 文件名兜底词, 允许的扩展名集合)。"""
+    kind = str(kind or "").strip().lower()
+    if kind == "image":
+        from .audio_split import IMAGE_EXTENSIONS
+        return "refs", "ref", {str(x).lower() for x in IMAGE_EXTENSIONS}
+    if kind == "audio":
+        from .audio_split import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
+        return "audio", "audio", {str(x).lower() for x in tuple(AUDIO_EXTENSIONS) + tuple(VIDEO_EXTENSIONS)}
+    if kind == "video":
+        from .video_split import VIDEO_EXTENSIONS
+        return "video", "video", {str(x).lower() for x in VIDEO_EXTENSIONS}
+    if kind == "prompt":
+        return "prompts", "prompt", {".txt", ".csv", ".json", ".md"}
+    return None
+
+
+def _clean_upload_stem(filename, fallback_stem):
+    base = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    stem, ext = os.path.splitext(base)
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._") or fallback_stem
+    return stem, ext.lower()
+
+
+async def upload_media(request):
+    """
+    浏览器 <input type="file"> 上传入口（multipart/form-data）。
+
+    query: kind=image|audio|video|prompt, probe=1（仅视频需要，上传后顺手探测时长）
+    form : file=<File>
+
+    走 request.multipart() 流式落盘，不整包读进内存；因此视频不受
+    ComfyUI --max-upload-size（默认 100MB）的整请求上限约束。
+    文件按扩展名校验后保存到 input/dogking-tools/<子目录>/，返回 input 相对路径。
+    """
+    from .nodes import _input_directory
+
+    kind = str(request.query.get("kind") or "").strip().lower()
+    probe = str(request.query.get("probe") or "").strip().lower() in ("1", "true", "yes", "on")
+    spec = _upload_media_spec(kind) if kind else None
+    if kind and spec is None:
+        return web.json_response({"ok": False, "error": "缺少或无效的 kind"}, status=400)
+    subdir, fallback_stem, exts = spec or ("", "", set())
+
+    tmp_path = ""
+    dest_path = ""
+    try:
+        try:
+            reader = await request.multipart()
+        except Exception:
+            return web.json_response({"ok": False, "error": "不是有效的上传请求"}, status=400)
+
+        root = _input_directory()
+        dest_dir = os.path.join(root, "dogking-tools", subdir)
+
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if part.name != "file":
+                # kind 也允许通过表单字段传（query 优先）；其它字段直接读掉。
+                if part.name == "kind":
+                    val = (await part.text()).strip().lower()
+                    if not kind and val:
+                        kind = val
+                        spec = _upload_media_spec(kind)
+                        if spec is None:
+                            return web.json_response({"ok": False, "error": "缺少或无效的 kind"}, status=400)
+                        subdir, fallback_stem, exts = spec
+                        dest_dir = os.path.join(root, "dogking-tools", subdir)
+                else:
+                    try:
+                        await part.text()
+                    except Exception:
+                        pass
+                continue
+
+            raw_name = str(part.filename or "")
+            # 有些客户端/测试工具会按 URL 规则转义 multipart 文件名，这里先还原再做 basename。
+            raw_name = urllib.parse.unquote(raw_name)
+            original_name = raw_name.replace("\\", "/").rsplit("/", 1)[-1]
+            if not original_name:
+                return web.json_response({"ok": False, "error": "缺少文件名"}, status=400)
+            if spec is None:
+                return web.json_response({"ok": False, "error": "缺少或无效的 kind"}, status=400)
+            stem, ext = _clean_upload_stem(original_name, fallback_stem)
+            if ext not in exts:
+                return web.json_response({"ok": False, "error": "不支持的文件类型"}, status=400)
+
+            os.makedirs(dest_dir, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(prefix=".dogking-upload-", dir=dest_dir)
+            digest = hashlib.sha1()
+            size = 0
+            with os.fdopen(fd, "wb") as f:
+                while True:
+                    chunk = await part.read_chunk(1024 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+
+            if size <= 0:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+                tmp_path = ""
+                return web.json_response({"ok": False, "error": "文件是空的"}, status=400)
+
+            tag = digest.hexdigest()[:10]
+            dest_path = os.path.join(dest_dir, f"{stem}-{tag}{ext}")
+            if os.path.isfile(dest_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+                tmp_path = ""
+            else:
+                os.replace(tmp_path, dest_path)
+                tmp_path = ""
+
+            rel = os.path.relpath(dest_path, root).replace("\\", "/")
+            payload = {"ok": True, "path": rel, "name": original_name}
+            if probe and kind == "video":
+                def _probe():
+                    from .video_split import probe_video
+                    return probe_video(dest_path)
+
+                try:
+                    info = await asyncio.get_running_loop().run_in_executor(None, _probe)
+                    payload.update({
+                        "duration": round(float(info.get("duration") or 0.0), 3),
+                        "fps": round(float(info.get("fps") or 0.0), 3),
+                        "width": int(info.get("width") or 0),
+                        "height": int(info.get("height") or 0),
+                        "has_audio": bool(info.get("has_audio")),
+                    })
+                except Exception:
+                    return web.json_response({"ok": False, "error": "这个视频读不出来"}, status=400)
+            return web.json_response(payload)
+
+        return web.json_response({"ok": False, "error": "没有收到文件"}, status=400)
+    except Exception:
+        return web.json_response({"ok": False, "error": "上传失败"}, status=500)
+    finally:
+        if tmp_path:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 async def import_videos(request):
@@ -1633,6 +1787,8 @@ def register_routes():
     _ROUTES.get("/dogking-tools/video_file")(video_file)
     # 参考图：多选对话框 + 缩略图/原图代理
     _ROUTES.post("/dogking-tools/select_images")(select_images)
+    # 浏览器 <input type="file"> 上传入口（三端面板共用，流式落盘）
+    _ROUTES.post("/dogking-tools/upload_media")(upload_media)
     _ROUTES.post("/dogking-tools/import_refs")(import_refs)
     _ROUTES.get("/dogking-tools/image_file")(image_file)
     # H3 全能参考聚合面板用：读参考图原始宽高（不下载原图）

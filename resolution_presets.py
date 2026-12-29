@@ -3,11 +3,12 @@ dogking-tools —— 一采 / 二采分辨率搭配表（H3 数字人二采流�
 
 筛选口径（固定，不要随意改）：
 - 倍率：2× / 1.5×；二采宽高 = 一采宽高 × 倍率
+- 比例：统一用「短边 / 长边」的归一化比例（<= 1）做绝对误差筛选，容差 ±0.015；
+  横竖方向严格对称（如 16:9 与 9:16、3:2 与 2:3 在相同倍率下挡位数量一致）
 - 一采、二采宽高均为 32 的倍数，短边 >= 288
   （因此 1.5× 档位的一采边长必须是 64 的倍数）
-- 比例误差 abs(w / h - target) <= 0.03
 - 二采像素数 800,000 ~ 2,500,000（按 1M = 1,000,000）
-- 16:9 使用筛选时最终确定的中心 1.765（不是 16/9 = 1.7778），其余比例用名义值
+- 16:9 名义比例使用 16/9（与 9/16 互为倒数，归一化后目标同为 9/16）
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ RATIO_TARGETS = [
     ("3:4", 0.75),
     ("4:3", 4.0 / 3.0),
     ("9:16", 9.0 / 16.0),
-    ("16:9", 1.765),
+    ("16:9", 16.0 / 9.0),
     ("21:9", 21.0 / 9.0),
 ]
 RATIO_NAMES = [name for name, _ in RATIO_TARGETS]
@@ -34,7 +35,7 @@ SCALE_BY_LABEL = {label: (num, den) for label, num, den in SCALE_SPECS}
 
 SIDE_STEP = 32
 MIN_SHORT_SIDE = 288
-RATIO_TOLERANCE = 0.03
+RATIO_TOLERANCE = 0.015
 MIN_TWO_PIXELS = 800_000
 MAX_TWO_PIXELS = 2_500_000
 DEFAULT_SCALE = "2×"
@@ -45,9 +46,19 @@ def _build_table():
     table = []
     for scale, num, den in SCALE_SPECS:
         for ratio, target in RATIO_TARGETS:
+            target_norm = target if target <= 1.0 else 1.0 / target
+            want_landscape = target > 1.0
+            want_portrait = target < 1.0
             for w in range(MIN_SHORT_SIDE, 2001, SIDE_STEP):
                 for h in range(MIN_SHORT_SIDE, 2001, SIDE_STEP):
-                    if abs(w / h - target) > RATIO_TOLERANCE:
+                    aspect_wh = w / h
+                    if want_landscape and aspect_wh <= 1.0:
+                        continue
+                    if want_portrait and aspect_wh >= 1.0:
+                        continue
+                    # 统一压到「短边 / 长边」再比较，保证横竖互换严格对称
+                    ratio_norm = aspect_wh if aspect_wh <= 1.0 else 1.0 / aspect_wh
+                    if abs(ratio_norm - target_norm) > RATIO_TOLERANCE:
                         continue
                     wn = w * num
                     hn = h * num
@@ -65,6 +76,7 @@ def _build_table():
                     tier = "%0.3fM · %d×%d" % (two_pixels / 1_000_000.0, two_w, two_h)
                     table.append({
                         "scale": scale,
+                        "scale_value": float(num) / den,
                         "ratio": ratio,
                         "tier": tier,
                         "one_w": w,

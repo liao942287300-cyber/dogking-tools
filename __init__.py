@@ -79,9 +79,6 @@ _register_node_module("prev_frames", "上一段末帧续接")
 # 模块文件保留，需要回滚时把下面一行放开即可。
 # _register_node_module("protected_context", "受保护上下文")
 
-# 同比例定尺寸（上采样目标宽高：保持和一采同比例，32 倍数，换比例自动跟）
-_register_node_module("aspect_size", "同比例定尺寸")
-
 # H3 全能参考聚合（一采/二采分辨率 + 短边限制 + 提示词 + 9 图 / 3 音频 / 1 视频参考槽位与独立开关）
 _register_node_module("h3_ref_hub", "H3 全能参考聚合")
 

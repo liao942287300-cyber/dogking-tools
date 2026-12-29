@@ -3,7 +3,7 @@
  *
  * 一个节点做完参数 + 素材的聚合：
  *   · 顶部状态条：一采 / 二采 / 帧数 / 启用素材数 实时跟着参数变
- *   · 参数卡：画面比例（8 个胶囊）、一采像素 + 对齐倍数、成片输出像素（二采）、
+ *   · 参数卡：比例（8 个胶囊）、放大倍率（2× / 1.5×）、二采MP挡位、
  *            参考图短边、视频时长、提示词
  *   · 参考图 9 槽：点缩略图选图（支持一次多选顺着往后填）、右上角独立开关、
  *                缩略图下方显示「原图尺寸 → 短边限制后的尺寸」
@@ -12,10 +12,10 @@
  *   · 续接视频 1 槽：点卡片选文件（可小窗试看），头部带 续接帧数 5 / 22 / 39 三档与续接开关，
  *                输出视频末尾 N 帧到「续接帧」，供 MiniMaxH3AddGuide 续接
  *   · 每个槽位右上角（音频在行尾）都有自己的独立开关；空槽（未选素材）开关禁用置灰
- *   · 节点没有任何输入口；只有 1 个「参考包」输出口，接 H3 输出聚合节点展开成 24 路
+ *   · 节点没有任何输入口；只输出 1 个「参考包」，接 H3 输出聚合节点展开成 25 路（第 25 路为放大倍率浮点透传）
  *
- * 数据怎么存：全部写进后端定义好的隐藏 widget（提示词 / 画面比例 / 一采像素 / 对齐倍数 /
- * 二采像素 / 参考短边 / 视频时长 / 配置数据），workflow JSON 原样保存，不另开存储。
+ * 数据怎么存：全部写进后端定义好的隐藏 widget（提示词 / 比例 / 放大倍率 / 二采MP挡位 /
+ * 参考短边 / 视频时长 / 配置数据），workflow JSON 原样保存，不另开存储。
  *
  * 几条约定（和 dogking-tools 其它节点一致）：
  *   1. DOM 事件 stopPropagation，避免拖输入框把整个节点拖走；keydown 也要拦，不然打字会触发画布快捷键。
@@ -31,6 +31,10 @@ const api = comfyAPI.api?.api;
 import { skinGlassNode } from "../lib/glass-node.js";
 import { t } from "../lib/i18n.js";
 import { convertDialogueText, unwrapDialogueText } from "../lib/h3-prompt-tools.js";
+import {
+  pickUploadOrFallback, legacyPick, pickImagePaths,
+  AUDIO_ACCEPT, AUDIO_MEDIA_EXTENSIONS, VIDEO_ACCEPT, VIDEO_EXTENSIONS,
+} from "../lib/browser-files.js";
 
 const NODE_NAME = "DogkingH3RefHub";
 const OUT_NODE_NAME = "DogkingH3RefHubOut";
@@ -46,6 +50,41 @@ const THUMB_WIDE_MAX_H = 280;
 const WIDE_MIN_W = 1080;         // 面板宽度达到该值时横向分成「左：参考图」「右：参数/提示词/音视频/续接」两个区域
 const NODE_H_PAD = 38;           // 节点标题栏 + 边距（面板高之外的高度）
 const CONTINUE_FRAMES = [5, 22, 39];
+
+  /**
+   * 按节点定义补足输出口。
+   *
+   * 旧工作流保存的 outputs 数组可能少一个「放大倍率」口，ComfyUI 恢复时不会自动
+   * 多出来；这里按 nodeData.output / output_name 在尾部补齐（主节点只保留参考包口），
+   * 已有连线（按名字复用原槽对象）不受影响。输出聚合节点同理（第 25 路 放大倍率）。
+   */
+  function ensureOutputs(node, nodeData) {
+    const types = nodeData?.output;
+    if (!node || !Array.isArray(types) || !Array.isArray(node.outputs)) return;
+    const names = nodeData.output_name || [];
+    const desired = types.map((type, i) => ({
+      name: String(names[i] || `out${i}`),
+      type: String(type || ""),
+    }));
+    if (node.outputs.length === desired.length
+        && desired.every((d, i) => node.outputs[i]?.name === d.name)) {
+      return;
+    }
+    const existing = node.outputs.slice();
+    const used = new Set();
+    const result = [];
+    for (const d of desired) {
+      let slot = existing.find((o) => o && !used.has(o) && o.name === d.name);
+      if (!slot) {
+        node.addOutput(d.name, d.type, {});
+        slot = node.outputs[node.outputs.length - 1];
+      }
+      used.add(slot);
+      result.push(slot);
+    }
+    node.outputs.splice(0, node.outputs.length, ...result);
+    node.setDirtyCanvas?.(true, true);
+  }
 const DEFAULT_CONTINUE_FRAMES = 5;
 
 /** 按节点宽度算参考图缩略图高度：3 列 4:3，节点拉宽时同步变高（上限 220），不再被压成细条 */
@@ -59,18 +98,76 @@ function computePanelHeight(panelWidth) {
   return PANEL_HEIGHT + 3 * (computeThumbHeight(panelWidth) - BASE_THUMB_H);
 }
 
-// 后端 required 里的 8 个 widget，面板接管显示，节点上全部隐藏
+// 后端 required 里的 7 个 widget，面板接管显示，节点上全部隐藏
 const HIDDEN_WIDGETS = [
+  "提示词", "比例", "放大倍率", "二采MP挡位",
+  "参考短边", "视频时长", "配置数据",
+];
+
+const HUB_WIDGET_ORDER_V2 = [
+  "提示词", "比例", "放大倍率", "二采MP挡位",
+  "参考短边", "视频时长", "配置数据",
+];
+const HUB_WIDGET_ORDER_V1 = [
   "提示词", "画面比例", "一采像素", "对齐倍数",
   "二采像素", "参考短边", "视频时长", "配置数据",
 ];
 
 const DEFAULT_RATIO = "16:9";
-const DEFAULT_ONE_MP = 0.6;
-const DEFAULT_MULTIPLE = 32;
-const DEFAULT_TWO_MP = 1.3;
+const DEFAULT_SCALE = "2×";
+const DEFAULT_TIER = "2.359M · 2048×1152";
 const DEFAULT_SHORT_EDGE = 928;
 const DEFAULT_SECONDS = 10;
+const RES_PRESET_URL = "/dogking-tools/resolution_presets";
+let RES_PRESET_DATA = null;
+let RES_PRESET_PROMISE = null;
+
+function loadResolutionPresets() {
+  if (RES_PRESET_DATA) return Promise.resolve(RES_PRESET_DATA);
+  if (RES_PRESET_PROMISE) return RES_PRESET_PROMISE;
+  RES_PRESET_PROMISE = api.fetchApi(RES_PRESET_URL)
+    .then((res) => res.ok ? res.json() : Promise.reject(new Error("HTTP " + res.status)))
+    .then((data) => {
+      RES_PRESET_DATA = data;
+      return data;
+    })
+    .catch((err) => {
+      RES_PRESET_PROMISE = null;
+      console.warn("[dogking-tools] 分辨率搭配表加载失败", err);
+      return null;
+    });
+  return RES_PRESET_PROMISE;
+}
+
+function findPresetRow(ratio, scale, tier) {
+  const rows = Array.isArray(RES_PRESET_DATA?.rows) ? RES_PRESET_DATA.rows : [];
+  if (!rows.length) return null;
+  const same = rows.filter((r) => r.ratio === ratio && r.scale === scale);
+  if (!same.length) return rows.find((r) => r.ratio === ratio) || rows[0];
+  return same.find((r) => r.tier === tier) || same[0];
+}
+
+function remapLegacyHubValues(node, values) {
+  if (!Array.isArray(values) || values.length !== HUB_WIDGET_ORDER_V1.length) return values;
+  const pick = (name) => {
+    const idx = HUB_WIDGET_ORDER_V1.indexOf(name);
+    return idx >= 0 && idx < values.length ? values[idx] : undefined;
+  };
+  const ratioNames = RES_PRESET_DATA?.ratios || ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"];
+  const oldRatio = String(pick("画面比例") || "");
+  const ratio = ratioNames.includes(oldRatio) ? oldRatio : DEFAULT_RATIO;
+  const defaultOf = (name, fallback = "") => {
+    const w = (node.widgets || []).find((x) => x && x.name === name);
+    return w ? w.value : fallback;
+  };
+  return HUB_WIDGET_ORDER_V2.map((name) => {
+    if (name === "比例") return ratio;
+    if (name === "放大倍率") return DEFAULT_SCALE;
+    if (name === "二采MP挡位") return defaultOf(name, DEFAULT_TIER);
+    const old = pick(name);
+    return old !== undefined ? old : defaultOf(name, "");
+  });
+}
 
 // 和后端 h3_ref_hub.ASPECT_RATIOS 一致
 const ASPECT = {
@@ -84,7 +181,6 @@ const RATIO_BUTTONS = [
   { key: "3:4", sub: "竖屏" }, { key: "3:2", sub: "横屏" },
   { key: "2:3", sub: "竖屏" }, { key: "21:9", sub: "超宽" },
 ];
-const MULTIPLE_OPTIONS = [8, 16, 32, 64, 128];
 
 const FPS = 24;
 const REF_MAX_SIDE = 4096;
@@ -150,27 +246,6 @@ function pyRound(x) {
   if (d > 0.5) return f + 1;
   if (d < 0.5) return f;
   return f % 2 === 0 ? f : f + 1;
-}
-
-/** 一采宽高 —— 和官方 ResolutionSelector / 后端 compute_first_pass 一致 */
-function computeFirst(ratioKey, mp, step) {
-  const pair = ASPECT[ratioKey] || ASPECT[DEFAULT_RATIO];
-  const m = clamp(num(mp, DEFAULT_ONE_MP), 0.01, 64);
-  const s = Math.max(1, Math.min(512, Math.round(num(step, DEFAULT_MULTIPLE))));
-  const total = m * 1024 * 1024;
-  const scale = Math.sqrt(total / (pair[0] * pair[1]));
-  const w = Math.max(s, pyRound((pair[0] * scale) / s) * s);
-  const h = Math.max(s, pyRound((pair[1] * scale) / s) * s);
-  return [w, h];
-}
-
-/** 二采宽高 —— 和工作流两条数学表达式 / 后端 compute_second_pass 一致 */
-function computeSecond(w1, h1, mp, step = 32) {
-  const c = num(mp, 0);
-  if (c <= 0 || !w1 || !h1) return [w1, h1];
-  const w = Math.ceil(Math.sqrt((c * 1000000 * w1) / h1) / step) * step;
-  const h = Math.ceil(((w * h1) / w1) / step) * step;
-  return [w, h];
 }
 
 /** 视频时长（秒）→ 帧数：max(5, round(秒*24)) 再抬到 17k+5，封顶 3600 */
@@ -922,6 +997,12 @@ class H3RefHubPanel {
     this.build();
     this.mount.appendChild(this.root);
     this.bind();
+    loadResolutionPresets().then((data) => {
+      if (!data) return;
+      this.syncResolutionUi();
+      this.syncParamInputs();
+      this.updateComputed();
+    });
     this.thumbH = 0;
     this.lastPanelW = 0;
     this.applyResponsiveLayout();
@@ -1041,7 +1122,7 @@ class H3RefHubPanel {
     const ratioCard = el("section", "hub-card card-ratio");
     const ratioHead = el("div", "card-h");
     ratioHead.append(el("span", "hd"), el("span", "en", "RATIO"));
-    ratioHead.firstChild.append(el("i", "ico"), document.createTextNode(t("画面比例", "Aspect ratio")));
+    ratioHead.firstChild.append(el("i", "ico"), document.createTextNode(t("比例", "Aspect ratio")));
     const ratioGrid = el("div", "ratio-grid");
     this.ui.ratioBtns = [];
     for (const item of RATIO_BUTTONS) {
@@ -1060,46 +1141,42 @@ class H3RefHubPanel {
     const oneCard = el("section", "hub-card card-one");
     const oneHead = el("div", "card-h");
     const oneHd = el("span", "hd");
-    oneHd.append(el("i", "ico"), document.createTextNode(t("一采分辨率", "First-pass resolution")));
-    oneHead.append(oneHd, el("span", "en", "PASS 1"));
-    const mpField = el("div", "hub-field");
-    const mpInput = el("input");
-    mpInput.type = "number"; mpInput.step = "0.01"; mpInput.min = "0.05"; mpInput.max = "16";
-    const mpUnit = el("span", "unit", "MP");
-    mpField.append(el("label", "", t("像素", "MP")), mpInput, mpUnit);
-    const multField = el("div", "hub-field");
-    const multSel = el("select");
-    for (const m of MULTIPLE_OPTIONS) {
-      const opt = el("option", "", String(m) + " px");
-      opt.value = String(m);
-      multSel.appendChild(opt);
+    oneHd.append(el("i", "ico"), document.createTextNode(t("放大倍率", "Upscale")));
+    oneHead.append(oneHd, el("span", "en", "SCALE"));
+    const scaleField = el("div", "hub-field");
+    const scaleSel = el("select");
+    for (const label of ["2×", "1.5×"]) {
+      const opt = el("option", "", label);
+      opt.value = label;
+      scaleSel.appendChild(opt);
     }
-    multField.append(el("label", "", t("对齐", "Align")), multSel);
+    scaleField.append(el("label", "", t("倍率", "Scale")), scaleSel);
     const oneOut = el("div", "readout");
     const oneOutTxt = el("b", "", "—");
     const oneOutSub = el("small", "", "");
     oneOut.append(oneOutTxt, oneOutSub);
-    oneCard.append(oneHead, mpField, multField, oneOut);
-    this.ui.mp1 = mpInput;
-    this.ui.mult = multSel;
+    oneCard.append(oneHead, scaleField, oneOut);
+    this.ui.scale = scaleSel;
     this.ui.oneOut = oneOutTxt;
     this.ui.oneSub = oneOutSub;
 
     const twoCard = el("section", "hub-card card-two");
     const twoHead = el("div", "card-h");
     const twoHd = el("span", "hd");
-    twoHd.append(el("i", "ico"), document.createTextNode(t("成片输出像素", "Output megapixels")));
+    twoHd.append(el("i", "ico"), document.createTextNode(t("二采MP挡位", "Second-pass tier")));
     twoHead.append(twoHd, el("span", "en", "PASS 2"));
-    const twoField = el("div", "hub-field");
-    const mp2Input = el("input");
-    mp2Input.type = "number"; mp2Input.step = "0.01"; mp2Input.min = "0"; mp2Input.max = "16";
-    twoField.append(el("label", "", t("目标", "Target")), mp2Input, el("span", "unit", "MP"));
+    const tierField = el("div", "hub-field");
+    const tierSel = el("select");
+    const defOpt = el("option", "", DEFAULT_TIER);
+    defOpt.value = DEFAULT_TIER;
+    tierSel.appendChild(defOpt);
+    tierField.append(el("label", "", t("挡位", "Tier")), tierSel);
     const twoOut = el("div", "readout");
     const twoOutTxt = el("b", "", "—");
     const twoOutSub = el("small", "", "");
     twoOut.append(twoOutTxt, twoOutSub);
-    twoCard.append(twoHead, twoField, twoOut);
-    this.ui.mp2 = mp2Input;
+    twoCard.append(twoHead, tierField, twoOut);
+    this.ui.tier = tierSel;
     this.ui.twoOut = twoOutTxt;
     this.ui.twoSub = twoOutSub;
 
@@ -1558,14 +1635,16 @@ class H3RefHubPanel {
     this.root.addEventListener("contextmenu", stop);
     this.root.addEventListener("keydown", stop);
 
-    this.bindNumber(this.ui.mp1, "一采像素", { min: 0.05, max: 16, decimals: 2, fallback: DEFAULT_ONE_MP });
-    this.bindNumber(this.ui.mp2, "二采像素", { min: 0, max: 16, decimals: 2, fallback: DEFAULT_TWO_MP });
     this.bindNumber(this.ui.shortEdge, "参考短边", { min: 0, max: 8192, decimals: 0, fallback: DEFAULT_SHORT_EDGE });
     this.bindNumber(this.ui.seconds, t("视频时长", "Duration"), { min: 0.2, max: 150, decimals: 2, fallback: DEFAULT_SECONDS });
 
-    this.ui.mult.addEventListener("change", () => {
-      const v = Math.round(num(this.ui.mult.value, DEFAULT_MULTIPLE));
-      this.writeWidget("对齐倍数", v);
+    this.ui.scale.addEventListener("change", () => {
+      this.writeWidget("放大倍率", String(this.ui.scale.value || DEFAULT_SCALE));
+      this.syncResolutionUi();
+      this.updateComputed();
+    });
+    this.ui.tier.addEventListener("change", () => {
+      this.writeWidget("二采MP挡位", String(this.ui.tier.value || DEFAULT_TIER));
       this.updateComputed();
     });
 
@@ -2192,26 +2271,57 @@ class H3RefHubPanel {
 
   setRatio(key) {
     if (!ASPECT[key]) return;
-    this.writeWidget("画面比例", key);
+    this.writeWidget("比例", key);
+    this.syncResolutionUi();
     this.updateComputed();
   }
 
+  /** 按「比例 + 放大倍率」刷新「二采MP挡位」下拉项，并保证当前值合法 */
+  syncResolutionUi(preferred) {
+    const data = RES_PRESET_DATA;
+    const ratioRaw = String(this.getParam("比例", DEFAULT_RATIO) || DEFAULT_RATIO);
+    const ratio = ASPECT[ratioRaw] ? ratioRaw : DEFAULT_RATIO;
+    const scales = Array.isArray(data?.scales) && data.scales.length
+      ? data.scales
+      : ["2×", "1.5×"];
+    let scale = String(this.getParam("放大倍率", DEFAULT_SCALE) || DEFAULT_SCALE);
+    if (!scales.includes(scale)) scale = data?.default_scale || DEFAULT_SCALE;
+    if (!scales.includes(scale)) scale = scales[0];
+    if (this.ui.scale) {
+      this.ui.scale.innerHTML = "";
+      for (const label of scales) {
+        const opt = el("option", "", label);
+        opt.value = label;
+        this.ui.scale.appendChild(opt);
+      }
+      this.ui.scale.value = scale;
+    }
+    this.writeWidget("放大倍率", scale);
+    if (!data || !this.ui.tier) return;
+    const labels = data.by_scale?.[scale]?.[ratio] || [];
+    if (!labels.length) return;
+    const cur = String(this.getParam("二采MP挡位", "") || "");
+    const pick = preferred && labels.includes(preferred)
+      ? preferred
+      : (labels.includes(cur) ? cur : labels[0]);
+    this.ui.tier.innerHTML = "";
+    for (const label of labels) {
+      const opt = el("option", "", label);
+      opt.value = label;
+      this.ui.tier.appendChild(opt);
+    }
+    this.ui.tier.value = pick;
+    this.writeWidget("二采MP挡位", pick);
+  }
+
   syncParamInputs() {
-    const ratio = String(this.getParam("画面比例", DEFAULT_RATIO) || DEFAULT_RATIO);
+    const ratioRaw = String(this.getParam("比例", DEFAULT_RATIO) || DEFAULT_RATIO);
+    const ratio = ASPECT[ratioRaw] ? ratioRaw : DEFAULT_RATIO;
     this.ui.ratioBtns.forEach((b) => b.classList.toggle("active", b.dataset.key === ratio));
 
-    this.ui.mp1.value = fmtNum(num(this.getParam("一采像素", DEFAULT_ONE_MP), DEFAULT_ONE_MP), 2);
-    this.ui.mp2.value = fmtNum(num(this.getParam("二采像素", DEFAULT_TWO_MP), DEFAULT_TWO_MP), 2);
     this.ui.shortEdge.value = fmtNum(num(this.getParam("参考短边", DEFAULT_SHORT_EDGE), DEFAULT_SHORT_EDGE), 0);
     this.ui.seconds.value = fmtNum(num(this.getParam("视频时长", DEFAULT_SECONDS), DEFAULT_SECONDS), 2);
-
-    const mult = Math.round(num(this.getParam("对齐倍数", DEFAULT_MULTIPLE), DEFAULT_MULTIPLE));
-    if (![...this.ui.mult.options].some((o) => Number(o.value) === mult)) {
-      const opt = el("option", "", `${mult} px`);
-      opt.value = String(mult);
-      this.ui.mult.appendChild(opt);
-    }
-    this.ui.mult.value = String(mult);
+    this.syncResolutionUi();
 
     const prompt = String(this.getParam("提示词", "") || "");
     if (this.getPromptRaw() !== prompt) {
@@ -2224,16 +2334,17 @@ class H3RefHubPanel {
   /* ---------------- 计算与刷新 ---------------- */
 
   updateComputed() {
-    const ratioKey = String(this.getParam("画面比例", DEFAULT_RATIO) || DEFAULT_RATIO);
-    const ratio = ASPECT[ratioKey] ? ratioKey : DEFAULT_RATIO;
-    const mp1 = num(this.getParam("一采像素", DEFAULT_ONE_MP), DEFAULT_ONE_MP);
-    const step = Math.round(num(this.getParam("对齐倍数", DEFAULT_MULTIPLE), DEFAULT_MULTIPLE));
-    const mp2 = num(this.getParam("二采像素", DEFAULT_TWO_MP), DEFAULT_TWO_MP);
+    const ratioRaw = String(this.getParam("比例", DEFAULT_RATIO) || DEFAULT_RATIO);
+    const ratio = ASPECT[ratioRaw] ? ratioRaw : DEFAULT_RATIO;
+    const scale = String(this.getParam("放大倍率", DEFAULT_SCALE) || DEFAULT_SCALE);
+    const tier = String(this.getParam("二采MP挡位", DEFAULT_TIER) || DEFAULT_TIER);
+    const row = findPresetRow(ratio, scale, tier);
+    const w1 = Number(row?.one_w) || 1024;
+    const h1 = Number(row?.one_h) || 576;
+    const w2 = Number(row?.two_w) || 2048;
+    const h2 = Number(row?.two_h) || 1152;
     const shortEdge = clamp(Math.round(num(this.getParam("参考短边", DEFAULT_SHORT_EDGE), DEFAULT_SHORT_EDGE)), 0, 8192);
     const seconds = num(this.getParam("视频时长", DEFAULT_SECONDS), DEFAULT_SECONDS);
-
-    const [w1, h1] = computeFirst(ratio, mp1, step);
-    const [w2, h2] = computeSecond(w1, h1, mp2);
     const length = computeLength(seconds);
 
     // 比例胶囊高亮
@@ -2245,19 +2356,12 @@ class H3RefHubPanel {
     const px1 = w1 * h1;
     const px2 = w2 * h2;
     this.ui.oneOut.textContent = `${w1} × ${h1}`;
-    this.ui.oneOut.title = t(`一采 ${w1}×${h1}（${(px1 / 1048576).toFixed(2)} MP，对齐 ${step}）`, `First pass ${w1}×${h1} (${(px1 / 1048576).toFixed(2)} MP, align ${step})`);
-    this.ui.oneSub.textContent = `${(px1 / 1048576).toFixed(2)} MP`;
-    if (mp2 > 0) {
-      this.ui.twoOut.textContent = `${w2} × ${h2}`;
-      this.ui.twoOut.title = t(`二采 ${w2}×${h2}（${(px2 / 1000000).toFixed(2)} MP，相对一采 ${Math.sqrt(px2 / Math.max(1, px1)).toFixed(2)}×）`, `Second pass ${w2}×${h2} (${(px2 / 1000000).toFixed(2)} MP, ${Math.sqrt(px2 / Math.max(1, px1)).toFixed(2)}× of first pass)`);
-      this.ui.twoSub.textContent = `${(px2 / 1000000).toFixed(2)} MP`;
-      this.ui.twoSub.title = this.ui.twoOut.title;
-    } else {
-      this.ui.twoOut.textContent = `${w1} × ${h1}`;
-      this.ui.twoOut.title = t("二采像素 ≤ 0：不放大，直接沿用一采尺寸", "Second-pass MP ≤ 0: no upscale, reuse first-pass size");
-      this.ui.twoSub.textContent = t("沿用一采", "Same as first pass");
-      this.ui.twoSub.title = this.ui.twoOut.title;
-    }
+    this.ui.oneOut.title = t(`一采 ${w1}×${h1}（${(px1 / 1000000).toFixed(3)}M，${scale}）`, `First pass ${w1}×${h1} (${(px1 / 1000000).toFixed(3)}M, ${scale})`);
+    this.ui.oneSub.textContent = `${(px1 / 1000000).toFixed(3)}M`;
+    this.ui.twoOut.textContent = `${w2} × ${h2}`;
+    this.ui.twoOut.title = t(`二采 ${w2}×${h2}（${(px2 / 1000000).toFixed(3)}M，挡位 ${row?.tier || tier}）`, `Second pass ${w2}×${h2} (${(px2 / 1000000).toFixed(3)}M, tier ${row?.tier || tier})`);
+    this.ui.twoSub.textContent = `${(px2 / 1000000).toFixed(3)}M`;
+    this.ui.twoSub.title = this.ui.twoOut.title;
     this.ui.durOut.textContent = t(`${length} 帧`, `${length} frames`);
     this.ui.durOut.title = t(`${length} 帧，按 24fps 计约 ${(length / FPS).toFixed(2)} 秒（对齐 17k+5，上限 3600）`, `${length} frames, ~${(length / FPS).toFixed(2)}s at 24fps (17k+5 aligned, max 3600)`);
     this.ui.durSub.textContent = `${(length / FPS).toFixed(2)}s @24fps`;
@@ -2913,10 +3017,15 @@ class H3RefHubPanel {
     if (this.busy.continue) return;
     this.busy.continue = true;
     try {
-      const res = await api.fetchApi("/dogking-tools/select_video", { method: "POST" });
-      const data = await res.json();
-      if (data?.error) { this.flash(data.error, "err"); return; }
-      const path = String(data?.path || "");
+      const picked = await pickUploadOrFallback(api, {
+        kind: "video",
+        accept: VIDEO_ACCEPT,
+        extensions: VIDEO_EXTENSIONS,
+        multiple: false,
+        onProgress: (i, total, file) => this.flash(
+          t(`上传中 ${i}/${total}：${file.name}`, `Uploading ${i}/${total}: ${file.name}`), "", true),
+      }, () => legacyPick(api, "/dogking-tools/select_video"));
+      const path = String(picked?.[0]?.path || "");
       if (!path) return;
       try { this.ui.contTile?.video?.pause(); } catch (err) { /* 忽略 */ }
       this.cfg.continuation = {
@@ -3033,14 +3142,12 @@ class H3RefHubPanel {
     if (this.busy.image) return;
     this.busy.image = true;
     try {
-      const res = await api.fetchApi("/dogking-tools/select_images", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ max: MAX_IMAGES - startIdx }),
+      const max = MAX_IMAGES - startIdx;
+      const paths = await pickImagePaths(api, {
+        max,
+        onProgress: (i, total, file) => this.flash(
+          t(`上传中 ${i}/${total}：${file.name}`, `Uploading ${i}/${total}: ${file.name}`), "", true),
       });
-      const data = await res.json();
-      if (data?.error) { this.flash(data.error, "err"); return; }
-      const paths = Array.isArray(data?.paths) ? data.paths : [];
       if (!paths.length) return;
       paths.forEach((p, k) => {
         const idx = startIdx + k;
@@ -3064,10 +3171,15 @@ class H3RefHubPanel {
     if (this.busy.audio) return;
     this.busy.audio = true;
     try {
-      const res = await api.fetchApi("/dogking-tools/select_audio", { method: "POST" });
-      const data = await res.json();
-      if (data?.error) { this.flash(data.error, "err"); return; }
-      const path = String(data?.path || "");
+      const picked = await pickUploadOrFallback(api, {
+        kind: "audio",
+        accept: AUDIO_ACCEPT,
+        extensions: AUDIO_MEDIA_EXTENSIONS,
+        multiple: false,
+        onProgress: (n, total, file) => this.flash(
+          t(`上传中 ${n}/${total}：${file.name}`, `Uploading ${n}/${total}: ${file.name}`), "", true),
+      }, () => legacyPick(api, "/dogking-tools/select_audio"));
+      const path = String(picked?.[0]?.path || "");
       if (!path) return;
       if (this.playingAudio === i) this.stopAudio();
       this.cfg.audios[i] = { path, on: true };
@@ -3086,10 +3198,15 @@ class H3RefHubPanel {
     if (this.busy.video) return;
     this.busy.video = true;
     try {
-      const res = await api.fetchApi("/dogking-tools/select_video", { method: "POST" });
-      const data = await res.json();
-      if (data?.error) { this.flash(data.error, "err"); return; }
-      const path = String(data?.path || "");
+      const picked = await pickUploadOrFallback(api, {
+        kind: "video",
+        accept: VIDEO_ACCEPT,
+        extensions: VIDEO_EXTENSIONS,
+        multiple: false,
+        onProgress: (n, total, file) => this.flash(
+          t(`上传中 ${n}/${total}：${file.name}`, `Uploading ${n}/${total}: ${file.name}`), "", true),
+      }, () => legacyPick(api, "/dogking-tools/select_video"));
+      const path = String(picked?.[0]?.path || "");
       if (!path) return;
       try { this.ui.vidTile?.video?.pause(); } catch (err) { /* 忽略 */ }
       this.cfg.video = { path, on: true };
@@ -3166,18 +3283,25 @@ if (app && api) {
     name: "dogking.tools.h3RefHub",
 
     async beforeRegisterNodeDef(nodeType, nodeData) {
-      // 输出聚合节点：只负责把「参考包」拆成 24 路输出，套同款深蓝玻璃皮肤
+      // 输出聚合节点：只负责把「参考包」拆成 25 路输出，套同款深蓝玻璃皮肤
       if (nodeData.name === OUT_NODE_NAME) {
         const onOutCreated = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
           const ret = onOutCreated?.apply(this, arguments);
           try {
+            ensureOutputs(this, nodeData);
             skinGlassNode(this, { accent: "#6ea8ff", accent2: "#a78bfa" });
             const w = Math.max(Number(this.size?.[0]) || 0, 280);
             const h = Math.max(Number(this.size?.[1]) || 0, 420);
             this.setSize?.([w, h]);
           } catch (err) { /* 忽略 */ }
           return ret;
+        };
+        const onOutConfigure = nodeType.prototype.onConfigure;
+        nodeType.prototype.onConfigure = function () {
+          const r = onOutConfigure?.apply(this, arguments);
+          try { ensureOutputs(this, nodeData); } catch (err) { /* 忽略 */ }
+          return r;
         };
         return;
       }
@@ -3188,8 +3312,28 @@ if (app && api) {
       nodeType.prototype.onNodeCreated = function () {
         const ret = onNodeCreated?.apply(this, arguments);
         const node = this;
+        try { ensureOutputs(node, nodeData); } catch (err) { /* 忽略 */ }
 
-        // 1) 后端 8 个 widget 全部隐藏，交给面板显示
+        // 旧工作流 8 个 widget 的顺序迁移到新 7 个；新工作流写版本标记后不再重排
+        const prevConfigure = node.configure;
+        node.configure = function (info) {
+          try {
+            if (info && Array.isArray(info.widgets_values)
+                && info.properties?.dogking_hub_widget_order !== "v2") {
+              info.widgets_values = remapLegacyHubValues(node, info.widgets_values);
+              info.properties = Object.assign({}, info.properties, { dogking_hub_widget_order: "v2" });
+            }
+          } catch (err) { /* 搬不动就按 ComfyUI 原逻辑读 */ }
+          return prevConfigure?.apply(this, arguments);
+        };
+        const prevSerialize = node.serialize;
+        node.serialize = function () {
+          const data = prevSerialize?.apply(this, arguments) || {};
+          data.properties = Object.assign({}, data.properties, { dogking_hub_widget_order: "v2" });
+          return data;
+        };
+
+        // 1) 后端 7 个 widget 全部隐藏，交给面板显示
         for (const name of HIDDEN_WIDGETS) {
           const w = (node.widgets || []).find((x) => x.name === name);
           if (!w) continue;
@@ -3236,6 +3380,7 @@ if (app && api) {
       const onConfigure = nodeType.prototype.onConfigure;
       nodeType.prototype.onConfigure = function () {
         const r = onConfigure?.apply(this, arguments);
+        try { ensureOutputs(this, nodeData); } catch (err) { /* 忽略 */ }
         setTimeout(() => {
           if (this.dkHub) this.dkHub.restore();
           try {

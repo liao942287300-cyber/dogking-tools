@@ -263,9 +263,11 @@ def test_node_declares_six_image_outputs():
     """输出口数量必须和前端槽位数一致，否则「有 6 张图但只有 5 个口」。"""
     types = _split.DogkingAudioSplit.RETURN_TYPES
     names = _split.DogkingAudioSplit.RETURN_NAMES
-    assert len(types) == len(names) == 12 + 5 + 6
-    assert types[-6:] == ("IMAGE",) * 6
-    assert names[-6:] == ("图1", "图2", "图3", "图4", "图5", "图6")
+    assert len(types) == len(names) == 12 + 5 + 6 + 1
+    assert types[-7:-1] == ("IMAGE",) * 6
+    assert names[-7:-1] == ("图1", "图2", "图3", "图4", "图5", "图6")
+    assert types[-1] == "FLOAT"
+    assert names[-1] == "放大倍率"
 
 
 def test_ref_config_is_a_hidden_internal_field():
@@ -312,13 +314,14 @@ def test_split_returns_image_tensors(tmp_path):
     )
 
     r = out["result"]
-    assert len(r) == 23
+    assert len(r) == 24
     first, second = r[17], r[18]
     assert first is not None and second is not None
     # 短边 64：100×200 → 64×128；200×100 → 128×64（各自保持自己的宽高比）
     assert tuple(first.shape) == (1, 128, 64, 3)
     assert tuple(second.shape) == (1, 64, 128, 3)
-    assert r[19:] == (None,) * 4
+    assert r[19:23] == (None,) * 4
+    assert r[23] == 2.0
     assert "本段独立" in out["ui"]["dogking_status"][0]
 
 

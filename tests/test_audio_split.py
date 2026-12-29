@@ -329,16 +329,18 @@ def test_output_ports_have_single_prompt_port():
     cls = _av.DogkingAudioSplit
     assert "全局提示词" not in cls.RETURN_NAMES
     assert cls.RETURN_NAMES.count("提示词") == 1
-    # 12 个固定口 + 5 个分辨率口 + 6 个参考图口（图1~图6）。
-    # 分辨率口必须在图片口上面；图片口仍在最后。
-    assert len(cls.RETURN_TYPES) == len(cls.RETURN_NAMES) == 12 + 5 + 6
+    # 12 个固定口 + 5 个分辨率口 + 6 个参考图口（图1~图6）+ 1 个放大倍率透传口。
+    # 分辨率口必须在图片口上面；图片口仍保持原下标；放大倍率追加在最后。
+    assert len(cls.RETURN_TYPES) == len(cls.RETURN_NAMES) == 12 + 5 + 6 + 1
     assert cls.RETURN_NAMES[6:12] == (
         "生成长度", "有效帧数", "裁剪起点", "音频起点", "续接帧数", "有上一段"
     )
     assert cls.RETURN_NAMES[12:17] == (
         "一采宽", "一采高", "二采宽", "二采高", "分辨率说明"
     )
-    assert cls.RETURN_NAMES[17:] == ("图1", "图2", "图3", "图4", "图5", "图6")
+    assert cls.RETURN_NAMES[17:23] == ("图1", "图2", "图3", "图4", "图5", "图6")
+    assert cls.RETURN_NAMES[23] == "放大倍率"
+    assert cls.RETURN_TYPES[-1] == "FLOAT"
 
     segs = _segments((0, 1, "独立词"), (1, 2, ""))
     node = cls()
@@ -347,6 +349,7 @@ def test_output_ports_have_single_prompt_port():
     assert len(with_prompt["result"]) == len(cls.RETURN_NAMES)
     assert with_prompt["result"][1] == "独立词"      # 有独立词 → 出独立词
     assert without_prompt["result"][1] == "全局词"   # 没独立词 → 出全局词
+    assert with_prompt["result"][-1] == 2.0       # 放大倍率浮点透传
 
 
 def test_node_errors_are_chinese_and_actionable():
@@ -755,7 +758,7 @@ def test_result_carries_frame_plan():
     segs = _segments((1, 3, ""), (3, 5, ""))
     out = _run_at(node, segs, 2, 39)
     r = out["result"]
-    assert len(r) == 23                   # 12 固定口 + 5 分辨率口 + 6 参考图口
+    assert len(r) == 24                   # 12 固定口 + 5 分辨率口 + 6 参考图口 + 1 放大倍率口
     gen, valid, crop, audio_start, overlap, has_prev = r[6:12]
     assert overlap == 39 and has_prev is True
     assert crop == 39
@@ -765,7 +768,8 @@ def test_result_carries_frame_plan():
     assert r[12:17][0] == 1024 and r[12:17][1] == 576
     assert r[12:17][2] == 2048 and r[12:17][3] == 1152
     assert "16:9" in r[16] and "2048×1152" in r[16]
-    assert r[17:] == (None,) * 6           # 没设参考图 → 6 个图片口全是 None
+    assert r[17:23] == (None,) * 6         # 没设参考图 → 6 个图片口全是 None
+    assert r[23] == 2.0                     # 末尾放大倍率浮点透传
 
 
 # ---------------------------------------------------------------- ⑤ 参数槽位

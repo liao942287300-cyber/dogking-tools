@@ -43,24 +43,62 @@ import os
 import numpy as np
 import torch
 
-from .audio_split import (
-    MAX_REFS,
-    MODE_SEQUENCE,
-    MODE_SINGLE,
-    MODES,
-    DogkingAudioSplit,
-    align_guide_frames,
-    build_reference_outputs,
-    execution_signature,
-    load_waveform,
-    parse_segments,
-    project_key,
-    resolve_audio_path,
-    resolve_prompt,
-    segment_frame_plan,
-    slice_audio,
-    to_comfy_audio,
-)
+try:  # 作为包被 ComfyUI 导入
+    from .audio_split import (
+        MAX_REFS,
+        MODE_SEQUENCE,
+        MODE_SINGLE,
+        MODES,
+        DogkingAudioSplit,
+        align_guide_frames,
+        build_reference_outputs,
+        execution_signature,
+        load_waveform,
+        parse_segments,
+        project_key,
+        resolve_audio_path,
+        resolve_prompt,
+        segment_frame_plan,
+        slice_audio,
+        to_comfy_audio,
+    )
+    from .resolution_presets import (
+        ALL_TIER_LABELS,
+        DEFAULT_RATIO,
+        DEFAULT_SCALE,
+        DEFAULT_TIER,
+        RATIO_NAMES,
+        SCALE_LABELS,
+        resolve_resolution,
+    )
+except ImportError:  # 独立测试环境（按文件路径加载，没有包上下文）
+    from audio_split import (
+        MAX_REFS,
+        MODE_SEQUENCE,
+        MODE_SINGLE,
+        MODES,
+        DogkingAudioSplit,
+        align_guide_frames,
+        build_reference_outputs,
+        execution_signature,
+        load_waveform,
+        parse_segments,
+        project_key,
+        resolve_audio_path,
+        resolve_prompt,
+        segment_frame_plan,
+        slice_audio,
+        to_comfy_audio,
+    )
+    from resolution_presets import (
+        ALL_TIER_LABELS,
+        DEFAULT_RATIO,
+        DEFAULT_SCALE,
+        DEFAULT_TIER,
+        RATIO_NAMES,
+        SCALE_LABELS,
+        resolve_resolution,
+    )
 
 FPS = 24
 
@@ -81,17 +119,6 @@ ASPECT_MODES = (
     "源视频比例", "1:1", "16:9", "9:16", "4:3", "3:4",
     "21:9", "9:21", "3:2", "2:3",
 )
-ASPECT_RATIOS = {
-    "1:1": (1, 1),
-    "16:9": (16, 9),
-    "9:16": (9, 16),
-    "4:3": (4, 3),
-    "3:4": (3, 4),
-    "21:9": (21, 9),
-    "9:21": (9, 21),
-    "3:2": (3, 2),
-    "2:3": (2, 3),
-}
 
 # H3 的 latent 网格是 32 的倍数，所有画布宽高统一按这个步长对齐。
 SIZE_STEP = 32
@@ -166,14 +193,6 @@ def _align(n, step=SIZE_STEP):
     return max(int(step), int(round(float(n) / float(step))) * int(step))
 
 
-def _aspect_pair(mode, src_w, src_h):
-    """把「画面比例」转成整数宽高比；源视频比例直接用原片尺寸。"""
-    src_w, src_h = max(1, int(src_w or 0)), max(1, int(src_h or 0))
-    if mode == "源视频比例" or mode not in ASPECT_RATIOS:
-        return src_w, src_h
-    return ASPECT_RATIOS[mode]
-
-
 def _size_by_megapixels(ar_w, ar_h, megapixels):
     """
     按目标百万像素找一组宽高都是 32 倍数、比例最接近的画布。
@@ -206,18 +225,6 @@ def _size_by_megapixels(ar_w, ar_h, megapixels):
     width = max(SIZE_STEP, _align(ideal_w))
     height = max(SIZE_STEP, int(round((width / ar) / SIZE_STEP)) * SIZE_STEP)
     return width, height
-
-
-def _canvas_sizes(mode, src_w, src_h, megapixels):
-    """
-    只算一采画布：按「一采像素（百万）」找 32 倍数尺寸。
-    二采尺寸交给下游「同比例定尺寸」节点；本节点只把「二采像素」数值透传出去。
-    返回 (一采宽, 一采高, 比例说明)。
-    """
-    ar_w, ar_h = _aspect_pair(mode, src_w, src_h)
-    one_w, one_h = _size_by_megapixels(ar_w, ar_h, megapixels)
-    note = "%d:%d" % (ar_w // math.gcd(ar_w, ar_h), ar_h // math.gcd(ar_w, ar_h))
-    return one_w, one_h, note
 
 
 def decode_frames(path, start_time, count, target_size=None):
@@ -590,15 +597,17 @@ class DogkingVideoSplit:
                     "default": 5, "min": 0, "max": 96, "step": 1,
                     "tooltip": "段间重叠帧数（24fps）。自动对齐到 17k+5（5 / 22 / 39…）。0 = 不续接",
                 }),
-                "画面比例": (ASPECT_MODES, {
-                    "default": "源视频比例",
-                    "tooltip": "源视频比例 = 跟原片；也可以固定成 1:1 / 16:9 / 9:16 等，宽高全部按 32 对齐",
+                "比例": (RATIO_NAMES, {
+                    "default": DEFAULT_RATIO,
+                    "tooltip": "生成画布比例；切换后「二采MP挡位」只保留该倍率与比例下的搭配",
                 }),
-                "一采像素": ("FLOAT", {
-                    "default": ONE_SHOT_MP_DEFAULT, "min": 0.05, "max": 16.0, "step": 0.01, "round": 0.01,
-                    "tooltip": "生成画布的一采目标像素（百万），宽高固定按 32 对齐。"
-                               "这是生成尺寸，不控制参考视频解码；参考视频见「参考视频像素」。"
-                               "默认 0.7M；9:16 大约 608×1088，1:1 大约 832×832。",
+                "放大倍率": (SCALE_LABELS, {
+                    "default": DEFAULT_SCALE,
+                    "tooltip": "1.5× 或 2×；二采宽高 = 一采宽高 × 倍率，宽高均为 32 的倍数",
+                }),
+                "二采MP挡位": (ALL_TIER_LABELS, {
+                    "default": DEFAULT_TIER,
+                    "tooltip": "按当前倍率与比例过滤后的二采像素挡位；档位包含一采 / 二采实际宽高",
                 }),
                 # 下面四个由面板写入，节点上不显示
                 "分段数据": ("STRING", {
@@ -616,10 +625,6 @@ class DogkingVideoSplit:
                     "multiline": False,
                     "tooltip": "内部字段：面板里的全局提示词，某段自己写了就用段内的",
                 }),
-                "二采像素": ("FLOAT", {
-                    "default": 1.0, "min": 0.0, "max": 16.0, "step": 0.01, "round": 0.01,
-                    "tooltip": "二采目标像素（百万）。0.00 = 不放大，直接沿用一采尺寸；输出口会原样透传",
-                }),
                 "分段视频数据": ("STRING", {
                     "default": "",
                     "multiline": False,
@@ -632,7 +637,7 @@ class DogkingVideoSplit:
                 "参考视频像素": ("FLOAT", {
                     "default": 0.0, "min": 0.0, "max": 16.0, "step": 0.01, "round": 0.01,
                     "tooltip": "参考视频帧解码的目标像素（百万），独立于一采画布；"
-                               "0 = 跟随一采像素，不额外限制。宽高按 32 对齐",
+                               "0 = 跟随当前一采尺寸，不额外限制。宽高按 32 对齐",
                 }),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
@@ -641,12 +646,12 @@ class DogkingVideoSplit:
     RETURN_TYPES = (
         "AUDIO", "STRING", "INT", "INT", "FLOAT", "AUDIO",
         "INT", "INT", "INT", "FLOAT", "INT", "IMAGE",
-    ) + ("INT", "INT", "FLOAT", "BOOLEAN") + ("IMAGE",) * MAX_REFS
+    ) + ("INT", "INT", "FLOAT", "BOOLEAN") + ("IMAGE",) * MAX_REFS + ("FLOAT",)
     RETURN_NAMES = (
         "音频", "提示词", "段序号", "段数", "本段时长", "选区音频",
         "生成长度", "有效帧数", "裁剪起点", "音频起点", "续接帧数", "参考视频帧",
         "一采宽", "一采高", "二采像素", "联动判断",
-    ) + tuple("图%d" % (i + 1) for i in range(MAX_REFS))
+    ) + tuple("图%d" % (i + 1) for i in range(MAX_REFS)) + ("放大倍率",)
     FUNCTION = "split"
     CATEGORY = "dogking-tools"
     DESCRIPTION = (
@@ -654,10 +659,11 @@ class DogkingVideoSplit:
         "也支持「导入分段视频」（一堆切好的片段，一段一个文件）+「导入分段提示词」"
         "（按片段名自动挂上提示词和参考图）；"
         "节点按段吐出参考视频帧/参考音频/6 个图片口和帧数账本，"
-        "并内置「画面比例 + 一采像素（默认 0.7M，宽高固定 32 对齐）」的一采画布计算；"
+        "分辨率采用与数字人节点一致的「比例 + 放大倍率 + 二采MP挡位」快速选择器（宽高固定 32 对齐）；"
         "「参考视频像素」单独限制参考视频帧的解码尺寸（0 = 跟随一采）；"
         "「参考短边」（默认 960）控制图1~图6 的短边；顺序模式支持自动连续（每跑完一段自动排下一段）；"
-        "「续接开关」联动上一段末帧节点，二采像素只做 FLOAT 透传。"
+        "「续接开关」联动上一段末帧节点，「二采像素」输出口透传当前挡位对应的二采目标像素数，"
+        "末尾「放大倍率」输出口透传当前选择的倍率浮点数（2.0 / 1.5）。"
     )
 
     @classmethod
@@ -666,9 +672,9 @@ class DogkingVideoSplit:
         return float("nan")
 
     def split(self, 视频路径, 输出模式, 自动连续, 当前段, 续接开关, 续接帧数,
-              画面比例="源视频比例", 一采像素=ONE_SHOT_MP_DEFAULT,
+              比例=DEFAULT_RATIO, 放大倍率=DEFAULT_SCALE, 二采MP挡位=DEFAULT_TIER,
               分段数据="", 参考图数据="", 全局提示词="",
-              二采像素=1.0, 分段视频数据="", 参考短边=REF_SHORT_DEFAULT, 参考视频像素=0.0,
+              分段视频数据="", 参考短边=REF_SHORT_DEFAULT, 参考视频像素=0.0,
               unique_id=None):
         key = str(unique_id or "0")
 
@@ -705,26 +711,26 @@ class DogkingVideoSplit:
                 ref_info = probe_video(ref_path)
             except Exception as e:  # noqa: BLE001
                 raise ValueError("这一段没有可读的视频文件：%s" % e)
-        one_w, one_h, ratio_note = _canvas_sizes(
-            画面比例,
-            int(ref_info.get("width") or 0),
-            int(ref_info.get("height") or 0),
-            float(一采像素 or 0.0),
-        )
-        # 参考视频解码尺寸独立于一采画布：0 = 跟随一采
+        res_row = resolve_resolution(放大倍率, 比例, 二采MP挡位)
+        one_w = int(res_row["one_w"])
+        one_h = int(res_row["one_h"])
+        two_w = int(res_row["two_w"])
+        two_h = int(res_row["two_h"])
+        one_mp = res_row["one_pixels"] / 1_000_000.0
+        two_mp_value = res_row["two_pixels"] / 1_000_000.0
+        ratio_note = res_row["ratio"]
+        scale_note = res_row["scale"]
+        tier_note = res_row["tier"]
+        # 参考视频解码尺寸独立于一采画布：0 = 跟随一采（直接用当前挡位一采尺寸）
         try:
             ref_mp = float(参考视频像素 or 0.0)
         except (TypeError, ValueError):
             ref_mp = 0.0
         follows_one = ref_mp <= 0
         if follows_one:
-            ref_mp = float(一采像素 or 0.0)
-        ref_w, ref_h, _ = _canvas_sizes(
-            画面比例,
-            int(ref_info.get("width") or 0),
-            int(ref_info.get("height") or 0),
-            ref_mp,
-        )
+            ref_w, ref_h = one_w, one_h
+        else:
+            ref_w, ref_h = _size_by_megapixels(one_w, one_h, ref_mp)
 
         if 输出模式 == MODE_SINGLE:
             index = max(1, min(int(当前段), total)) - 1
@@ -845,13 +851,14 @@ class DogkingVideoSplit:
         if segment["video"]:
             clip_note = " · 片段 %s" % (os.path.basename(segment["video"]) or segment.get("name") or "")
 
-        status = "第 %d/%d 段（%.2f–%.2f 秒）%s%s%s · 参考视频 %d 帧 / 生成 %d 帧 / 留 %d 帧 · 比例 %s · 一采像素 %.2fM · 一采 %d×%d（32 倍数）· 参考视频像素 %.2fM%s · 参考视频 %d×%d · 参考短边 %d%s" % (
+        status = "第 %d/%d 段（%.2f–%.2f 秒）%s%s%s · 参考视频 %d 帧 / 生成 %d 帧 / 留 %d 帧 · 分辨率 %s · 倍率 %s · 挡位 %s · 一采 %d×%d（%.3fM）· 二采 %d×%d（%.3fM）· 参考视频像素 %.2fM%s · 参考视频 %d×%d · 参考短边 %d%s" % (
             index + 1, total, segment["start"], segment["end"],
             clip_note,
             " · 本段独立提示词" if segment.get("prompt") else "",
             (" · 续接 %d 帧" % overlap) if has_prev else "",
             int(frames.shape[0]), gen_length, valid_frames,
-            ratio_note, float(一采像素 or 0.0), one_w, one_h,
+            ratio_note, scale_note, tier_note,
+            one_w, one_h, one_mp, two_w, two_h, two_mp_value,
             ref_mp, "（跟随一采）" if follows_one else "", ref_w, ref_h, short_edge,
             " · 续接关闭" if not switch_on else "",
         )
@@ -870,12 +877,12 @@ class DogkingVideoSplit:
             "result": (
                 segment_audio, prompt, index + 1, out_total, duration, full_audio,
                 gen_length, valid_frames, crop_start, audio_start, overlap, frames,
-                one_w, one_h, float(二采像素 or 0.0),
+                one_w, one_h, two_mp_value,
                 # 联动判断只反映「续接开关」本身：这里不能带上 has_prev，
                 # 否则第 1 段永远输出 False，上一段末帧节点会把"没有上一段"
                 # 误报成"续接开关关闭"。有没有上一段交给那个节点按段号自己判断。
                 bool(switch_on),
-            ) + tuple(ref_outs),
+            ) + tuple(ref_outs) + (float(res_row["scale_value"]),),
         }
 
 

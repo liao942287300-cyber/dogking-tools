@@ -25,12 +25,9 @@ dogking-tools —— H3 全能参考聚合
 
 几条硬约定
 --------------------------------------------------------------------------
-1. **一采宽高** 和官方 `ResolutionSelector` 的公式完全一致（1 MP = 1024*1024），
-   换比例 / 换像素 / 换对齐倍数，输出跟着变，不用再手改数学表达式。
-2. **二采宽高** 和原工作流两条 `ComfyMathExpression` 完全一致：
-       W2 = ceil(sqrt(c*1e6 * a / b) / 32) * 32
-       H2 = ceil((W2 * b / a) / 32) * 32
-   （a/b = 一采宽/高，c = 二采像素百万）。c <= 0 时原样透传一采尺寸。
+1. **一采 / 二采宽高** 复用数字人节点同一张 `resolution_presets.py` 搭配表：
+   先选比例，再选放大倍率（2× / 1.5×），最后选二采 MP 挡位；一采、二采宽高均为 32 的倍数。
+   `compute_first_pass` / `compute_second_pass` 保留给旧公式参考，节点执行走共享挡位表。
 3. **帧数** 和原工作流公式完全一致：max(5, round(秒 * 24)) 再抬到 17k+5。
 4. **参考图短边**：短边缩到指定像素、长边等比，**会放大也会缩小**（和已弃用的
    `ResizeImagesByShorterEdge` 行为一致，只换插值实现）；0 = 不限制。
@@ -60,6 +57,15 @@ try:  # 作为包被 ComfyUI 导入
         resolve_image_path,
         to_comfy_audio,
     )
+    from .resolution_presets import (
+        ALL_TIER_LABELS,
+        DEFAULT_RATIO,
+        DEFAULT_SCALE,
+        DEFAULT_TIER,
+        RATIO_NAMES,
+        SCALE_LABELS,
+        resolve_resolution,
+    )
     from .video_split import decode_frames, probe_video, tail_frames
 except ImportError:  # 独立测试环境（按文件路径加载，没有包上下文）
     import sys
@@ -75,6 +81,15 @@ except ImportError:  # 独立测试环境（按文件路径加载，没有包上
         resolve_audio_path,
         resolve_image_path,
         to_comfy_audio,
+    )
+    from resolution_presets import (
+        ALL_TIER_LABELS,
+        DEFAULT_RATIO,
+        DEFAULT_SCALE,
+        DEFAULT_TIER,
+        RATIO_NAMES,
+        SCALE_LABELS,
+        resolve_resolution,
     )
     from video_split import decode_frames, probe_video, tail_frames
 
@@ -118,8 +133,8 @@ BASE_SHORT_EDGE = 768
 MAX_PIXELS = 768 * 1344
 
 WIDGET_NAMES = (
-    "提示词", "画面比例", "一采像素", "对齐倍数",
-    "二采像素", "参考短边", "视频时长", "配置数据",
+    "提示词", "比例", "放大倍率", "二采MP挡位",
+    "参考短边", "视频时长", "配置数据",
 )
 
 _TRUE_TEXT = ("1", "true", "yes", "on", "开", "启用", "是")
@@ -399,11 +414,12 @@ def ref_video_frame_count(duration):
 # ComfyUI 才允许连线；实际传的是 Python tuple（20 个值），不会编码成 JSON。
 HUB_BUNDLE_TYPE = "DOGKING_H3_HUB"
 
-# 参考包里装 23 个原始值：
+# 参考包里装 24 个原始值：
 #   20 个基础值（参数 + 9 图 + 3 音频 + 参考视频画面 + 参考视频音频）
 #   + 3 个续接值（续接帧 IMAGE 或 None + 续接帧数 INT + 是否要续接 BOOLEAN）
+#   + 1 个放大倍率透传值（FLOAT：2.0 / 1.5）
 BASE_BUNDLE_SIZE = 6 + MAX_IMAGES + MAX_AUDIOS + 2
-BUNDLE_SIZE = BASE_BUNDLE_SIZE + 3
+BUNDLE_SIZE = BASE_BUNDLE_SIZE + 3 + 1
 
 OUTPUT_TYPES = (
     ("STRING", "INT", "INT", "INT", "INT", "INT")
@@ -412,6 +428,7 @@ OUTPUT_TYPES = (
     + ("IMAGE", "AUDIO")
     + ("VIDEO",)
     + ("IMAGE", "INT", "BOOLEAN")
+    + ("FLOAT",)
 )
 
 OUTPUT_NAMES = (
@@ -419,7 +436,7 @@ OUTPUT_NAMES = (
     + tuple("参考图%d" % (i + 1) for i in range(MAX_IMAGES))
     + tuple("参考音频%d" % (i + 1) for i in range(MAX_AUDIOS))
     + ("参考视频", "视频音频", "参考视频（带音频）")
-    + ("续接帧", "续接帧数", "是否要续接")
+    + ("续接帧", "续接帧数", "是否要续接", "放大倍率")
 )
 
 TOTAL_OUTPUTS = len(OUTPUT_NAMES)
@@ -458,21 +475,17 @@ class DogkingH3RefHub:
                     "dynamicPrompts": False,
                     "tooltip": "直接连到 MiniMaxH3ReferenceToVideo 的 prompt；<Picture i> / <Video k> / <Audio j> 按启用顺序编号",
                 }),
-                "画面比例": (list(ASPECT_ORDER), {
-                    "default": DEFAULT_ASPECT,
-                    "tooltip": "一采分辨率选择的比例；一采宽高按它算，二采再按一采实际宽高比放大",
+                "比例": (RATIO_NAMES, {
+                    "default": DEFAULT_RATIO,
+                    "tooltip": "一采/二采比例；切换后「二采MP挡位」只保留该倍率与比例下的搭配",
                 }),
-                "一采像素": ("FLOAT", {
-                    "default": DEFAULT_ONE_MP, "min": 0.05, "max": 16.0, "step": 0.01, "round": 0.01,
-                    "tooltip": "一采目标像素（百万），按 1024*1024 一格算，和官方 ResolutionSelector 一致。默认 0.6",
+                "放大倍率": (SCALE_LABELS, {
+                    "default": DEFAULT_SCALE,
+                    "tooltip": "1.5× 或 2×；二采宽高 = 一采宽高 × 倍率，宽高均为 32 的倍数",
                 }),
-                "对齐倍数": ("INT", {
-                    "default": DEFAULT_MULTIPLE, "min": 8, "max": 128, "step": 4,
-                    "tooltip": "一采宽高对该值取整（官方 ResolutionSelector 的 multiple）。默认 32",
-                }),
-                "二采像素": ("FLOAT", {
-                    "default": DEFAULT_TWO_MP, "min": 0.0, "max": 16.0, "step": 0.01, "round": 0.01,
-                    "tooltip": "成片输出像素（百万），算二采目标宽高（32 倍数）；0 = 不放大，二采宽高沿用一采",
+                "二采MP挡位": (ALL_TIER_LABELS, {
+                    "default": DEFAULT_TIER,
+                    "tooltip": "按当前倍率与比例过滤后的二采像素挡位；一采/二采精确宽高由共享挡位表给出",
                 }),
                 "参考短边": ("INT", {
                     "default": DEFAULT_SHORT_EDGE, "min": 0, "max": 8192, "step": 32,
@@ -496,11 +509,12 @@ class DogkingH3RefHub:
     FUNCTION = "aggregate"
     CATEGORY = "dogking-tools"
     DESCRIPTION = (
-        "H3 全能参考聚合：一采分辨率（比例/像素/对齐）+ 二采输出像素 + 参考图短边 + 视频时长帧数 + 提示词，"
+        "H3 全能参考聚合：一采/二采分辨率采用比例 + 放大倍率 + 二采MP挡位快速选择器 + 参考图短边 + 视频时长帧数 + 提示词，"
         "外加 9 个参考图槽位、3 个参考音频槽位、1 个参考视频槽位、1 个续接视频槽位（点槽位选本机文件）。"
         "每个槽位都有独立启用开关（关掉该路输出为 None）；续接视频可设末尾取 5 / 22 / 39 帧并带独立续接开关。"
-        "节点本身只有 1 个「参考包」输出口，接到「H3 输出聚合」节点即可展开成 20 路基础输出 + 1 路带音轨的 VIDEO + "
-        "续接帧 / 续接帧数 / 是否要续接，基础输出接 MiniMaxH3ReferenceToVideo，VIDEO 输出可接 SaveVideo 等视频节点。"
+        "节点本身只有 1 个「参考包」输出口；"
+        "把「参考包」接到「H3 输出聚合」节点即可展开成 20 路基础输出 + 1 路带音轨的 VIDEO + "
+        "3 路续接输出 + 1 路放大倍率浮点透传，基础输出接 MiniMaxH3ReferenceToVideo，VIDEO 输出可接 SaveVideo 等视频节点。"
     )
 
     @classmethod
@@ -529,12 +543,13 @@ class DogkingH3RefHub:
             pass
         return hashlib.md5("\n".join(parts).encode("utf-8", "ignore")).hexdigest()
 
-    def aggregate(self, 提示词="", 画面比例=DEFAULT_ASPECT, 一采像素=DEFAULT_ONE_MP,
-                  对齐倍数=DEFAULT_MULTIPLE, 二采像素=DEFAULT_TWO_MP,
-                  参考短边=DEFAULT_SHORT_EDGE, 视频时长=DEFAULT_SECONDS, 配置数据=""):
+    def aggregate(self, 提示词="", 比例=DEFAULT_RATIO, 放大倍率=DEFAULT_SCALE,
+                  二采MP挡位=DEFAULT_TIER, 参考短边=DEFAULT_SHORT_EDGE,
+                  视频时长=DEFAULT_SECONDS, 配置数据=""):
         # ---------- 生成参数 ----------
-        one_w, one_h = compute_first_pass(画面比例, 一采像素, 对齐倍数)
-        two_w, two_h = compute_second_pass(one_w, one_h, 二采像素)
+        res_row = resolve_resolution(放大倍率, 比例, 二采MP挡位)
+        one_w, one_h = int(res_row["one_w"]), int(res_row["one_h"])
+        two_w, two_h = int(res_row["two_w"]), int(res_row["two_h"])
         length = compute_length(视频时长)
 
         try:
@@ -634,11 +649,13 @@ class DogkingH3RefHub:
                 cont_note = "关（未选素材）"
 
         status = (
-            "[dogking-tools] H3 全能参考聚合：一采 %d×%d（%.2fMP）· 二采 %d×%d（%.2fMP）· 帧数 %d（%.2fs）"
+            "[dogking-tools] H3 全能参考聚合：一采 %d×%d（%.2fMP）· 二采 %d×%d（%.2fMP）"
+            " · 比例 %s · 倍率 %s · 挡位 %s · 帧数 %d（%.2fs）"
             " · 参考短边 %d · 参考图 %d/9 · 参考音频 %d/3 · 参考视频 %s · 续接 %s"
         ) % (
             one_w, one_h, one_w * one_h / 1048576.0,
             two_w, two_h, two_w * two_h / 1000000.0,
+            res_row["ratio"], res_row["scale"], res_row["tier"],
             length, length / float(FPS), short_edge,
             enabled_images, enabled_audios, video_note, cont_note,
         )
@@ -650,8 +667,9 @@ class DogkingH3RefHub:
             + tuple(audio_outs)
             + (v_frames, v_audio)
             + (cont_frames, cont_count, cont_will)
+            + (float(res_row["scale_value"]),)
         )
-        # 单输出口：把 23 个值打成内部 tuple 传给 DogkingH3RefHubOut。
+        # 单输出口：把 24 个值打成内部 tuple 传给 DogkingH3RefHubOut。
         return {"ui": {"dk_hub_status": [status]}, "result": (payload,)}
 
 
@@ -663,7 +681,7 @@ class DogkingH3RefHubOut:
         return {
             "required": {
                 "参考包": (HUB_BUNDLE_TYPE, {
-                    "tooltip": "连接 H3 全能参考聚合 的唯一输出口；这个节点负责把参考包拆成 24 路输出（含带音轨 VIDEO 与续接输出）",
+                    "tooltip": "连接 H3 全能参考聚合 的唯一输出口；这个节点负责把参考包拆成 25 路输出（含带音轨 VIDEO、续接输出与放大倍率）",
                 }),
             },
         }
@@ -677,7 +695,8 @@ class DogkingH3RefHubOut:
         "参考图1~9 / 参考音频1~3 / 参考视频 / 视频音频 全部拆出来，直接接 MiniMaxH3ReferenceToVideo；"
         "另给 1 路「参考视频（带音频）」VIDEO 输出（画面 + 音轨打包，可接 SaveVideo 或任意 VIDEO 输入节点），"
         "以及「续接帧」IMAGE（续接视频末尾 5/22/39 帧，可接 MiniMaxH3AddGuide.image）、"
-        "「续接帧数」INT（续接关闭或未选素材时为 0）、「是否要续接」BOOLEAN（续接开关开且已选续接视频时为 True）。"
+        "「续接帧数」INT（续接关闭或未选素材时为 0）、「是否要续接」BOOLEAN（续接开关开且已选续接视频时为 True）、"
+        "以及末尾「放大倍率」FLOAT（透传当前倍率数值 2.0 / 1.5，可直接接 Scale 输入）。"
     )
 
     def split(self, 参考包=None):
@@ -694,9 +713,10 @@ class DogkingH3RefHubOut:
                 % (len(values), BUNDLE_SIZE)
             )
         base_values = values[:BASE_BUNDLE_SIZE]
-        cont_values = values[BASE_BUNDLE_SIZE:]
+        cont_values = values[BASE_BUNDLE_SIZE:BASE_BUNDLE_SIZE + 3]
+        scale_value = values[-1]
         video_obj = build_video_output(base_values[-2], base_values[-1])
-        return base_values + (video_obj,) + cont_values
+        return base_values + (video_obj,) + cont_values + (scale_value,)
 
 
 NODE_CLASS_MAPPINGS = {
