@@ -294,6 +294,48 @@ def test_ref_config_is_a_hidden_internal_field():
     ]
 
 
+# ---------------------------------------------------------------- 内嵌参考图缓存目录
+
+def test_resolve_image_path_allows_only_embedded_refs_cache(tmp_path, monkeypatch):
+    """分段提示词 JSON 的 base64 内嵌图落在 user/.../embedded_refs/（input 目录外），
+    必须只放行这个缓存目录里的图片；其他外部绝对路径 / .. 越狱仍然拒绝。"""
+    embed = tmp_path / "embedded_refs"
+    embed.mkdir()
+    img = embed / "hash.png"
+    Image.new("RGB", (32, 32), (120, 160, 200)).save(img)
+    outside = tmp_path / "outside.png"
+    Image.new("RGB", (32, 32), (10, 20, 30)).save(outside)
+
+    monkeypatch.setattr(_split, "_embedded_refs_dir", lambda: str(embed))
+    assert _split.resolve_image_path(str(img)) == os.path.realpath(str(img))
+    assert _split.resolve_image_path(str(outside)) == ""
+    assert _split.resolve_image_path(str(embed / ".." / "outside.png")) == ""
+    assert _split.resolve_image_path(r"C:\Windows\win.ini") == ""
+    assert _split.resolve_image_path("//nas/share/a.png") == ""
+
+
+def test_split_loads_embedded_ref_image(tmp_path, monkeypatch):
+    """端到端：分段数据里是 embedded_refs 绝对路径时，节点要真正加载成参考图。"""
+    embed = tmp_path / "embedded_refs"
+    embed.mkdir()
+    img = embed / "hash.png"
+    Image.new("RGB", (64, 64), (120, 160, 200)).save(img)
+    monkeypatch.setattr(_split, "_embedded_refs_dir", lambda: str(embed))
+    segments = json.dumps({"segments": [{
+        "start": 0, "end": 2, "prompt": "内嵌参考图", "images": [str(img)], "strict_refs": True,
+    }]})
+    node = _split.DogkingAudioSplit()
+    out = node.split(
+        分段数据=segments, 全局提示词="", 输出模式="单段", 当前段=1,
+        自动连续=False, 文件路径="", 续接帧数=0,
+        参考图数据=json.dumps({"short": 0}),
+        音频={"waveform": torch.zeros(1, 8000), "sample_rate": 8000},
+        unique_id="embed-refs-e2e",
+    )
+    assert out["result"][17] is not None
+    assert "失败" not in out["ui"]["dogking_status"][0]
+
+
 # ---------------------------------------------------------------- 端到端
 
 def test_split_returns_image_tensors(tmp_path):

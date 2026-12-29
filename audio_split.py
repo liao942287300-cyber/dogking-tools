@@ -391,12 +391,81 @@ def resolve_ref_paths(segment, global_images):
     return [], ""
 
 
+def _embedded_refs_dir():
+    """分段提示词导入时 base64 内嵌图落盘的缓存目录（和 segment_prompts.EMBED_DIR 一致）。"""
+    try:
+        from . import segment_prompts as sp
+        embed = getattr(sp, "EMBED_DIR", "")
+        if embed:
+            return embed
+    except Exception:
+        pass
+    try:
+        import segment_prompts as sp
+        embed = getattr(sp, "EMBED_DIR", "")
+        if embed:
+            return embed
+    except Exception:
+        pass
+    try:
+        import folder_paths
+        base = folder_paths.get_user_directory()
+        if base:
+            return os.path.join(base, "dogking_tools", "embedded_refs")
+    except Exception:
+        pass
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "embedded_refs")
+
+
+def _resolve_embedded_image_path(path):
+    """
+    只放行插件自己的 embedded_refs 缓存目录里的图片（base64 内嵌参考图导入时落在
+    ComfyUI/user/dogking_tools/embedded_refs/，不在 input 目录下）。
+
+    其他任何绝对路径仍然拒绝；真实路径必须严格位于缓存目录内部（符号链接 / .. 越狱也拦）。
+    """
+    try:
+        from .nodes import _clean_path_string
+    except ImportError:
+        from nodes import _clean_path_string
+    cleaned = _clean_path_string(path)
+    if not cleaned or "\x00" in cleaned:
+        return ""
+    if os.path.splitext(cleaned)[1].lower() not in IMAGE_EXTENSIONS:
+        return ""
+    allowed_dirs = []
+    for embed in (_embedded_refs_dir(), os.path.join(os.path.dirname(os.path.abspath(__file__)), "embedded_refs")):
+        if embed:
+            real_dir = os.path.realpath(embed)
+            if real_dir not in allowed_dirs:
+                allowed_dirs.append(real_dir)
+    if not allowed_dirs:
+        return ""
+    candidate = os.path.realpath(cleaned)
+    inside_embed = False
+    for embed_real in allowed_dirs:
+        try:
+            if os.path.commonpath([
+                os.path.normcase(embed_real), os.path.normcase(candidate)
+            ]) == os.path.normcase(embed_real):
+                inside_embed = True
+                break
+        except ValueError:
+            continue
+    if not inside_embed or not os.path.isfile(candidate):
+        return ""
+    return candidate
+
+
 def resolve_image_path(path):
     """
-    参考图路径 → input 目录内存在的绝对路径。
+    参考图路径 → 存在的绝对路径。
 
-    注册审核要求：只认相对 ComfyUI `input/` 的相对路径（拖进节点上传的图就落在那里），
-    禁止任意绝对路径 / UNC / .. 越狱，避免共享工作流读取主机任意文件。
+    允许两种来源：
+      1. ComfyUI `input/` 目录内的相对路径（面板上传 / 拖入的图）；
+      2. 插件 `embedded_refs/` 缓存目录里的图片绝对路径（分段提示词 JSON 的
+         base64 内嵌参考图；见 segment_prompts.save_embedded_image）。
+    其他绝对路径 / UNC / .. 越狱一律拒绝，避免共享工作流读取主机任意文件。
     找不到或越界返回空串。
     """
     try:
@@ -406,7 +475,7 @@ def resolve_image_path(path):
     real, _err = _resolve_confined(path, IMAGE_EXTENSIONS)
     if real and os.path.isfile(real):
         return real
-    return ""
+    return _resolve_embedded_image_path(path)
 
 
 def load_reference_image(path, short_edge):
