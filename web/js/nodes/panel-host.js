@@ -15,7 +15,7 @@
  */
 
 import { PvPanel } from "../lib/panel.js";
-import { t } from "../lib/i18n.js";
+import { t, localizeBackendText } from "../lib/i18n.js";
 import {
   PANEL_H,
   drawBadge,
@@ -657,7 +657,7 @@ export function createPanelHost(node, opts) {
 
   /** 执行后写入状态条文案（不触发网络） */
   function setStatus(text) {
-    state.status = String(text || "");
+    state.status = localizeBackendText(String(text || ""));
     node.dogkingStatus = state.status;
     // 节点底部那条 canvas 徽标在面板展开时会被 DOM 面板盖住（面板是 growable 行，
     // 会吃掉底部预留的 STATUS_BAR_H）→ 同步一份到面板顶部，展开时也能看到进度。

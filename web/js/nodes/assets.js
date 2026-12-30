@@ -129,7 +129,7 @@ function syncAssetOutputs(node) {
   }
   // 从尾部加
   for (let i = cur; i < want; i += 1) {
-    node.addOutput(`图${i + 1}`, "IMAGE", {});
+    node.addOutput(t(`图${i + 1}`, `Image ${i + 1}`), "IMAGE", {});
   }
 
   // 🔴 统一刷新**所有**口的 label，不只是新加的那几个。

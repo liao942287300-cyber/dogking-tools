@@ -89,6 +89,7 @@ def _default_embed_dir():
 
 
 EMBED_DIR = _default_embed_dir()
+EMBED_PREFIX = "embedded_refs/"
 EMBED_MAX_BYTES = 40 * 1024 * 1024   # 单张解码后上限，防手滑塞个 200MB 进来
 _MIME_EXT = {
     "image/png": ".png",
@@ -302,33 +303,70 @@ def _to_int(value, default=None):
 
 def resolve_asset(path, base_dir="", subdirs=IMAGE_SUBDIRS):
     """
-    把一个参考图/片段路径解析成存在的绝对路径。
+    把提示词文件里的参考图/片段路径解析成 input 目录内的相对路径；无法安全解析时返回空串。
 
-    依次试：原样绝对路径 → 相对提示词文件目录 → 目录下的 refs / images 等子目录。
-    都不存在就原样返回，让前端还能按文件名去匹配已经载入的图。
-
-    @returns {str} 绝对路径（存在时）或原始文本
+    安全约束：提示词文件可以来自上传，不能拿它探测宿主任意路径是否存在。
+      · 只接受相对路径，经 nodes._resolve_confined 在 ComfyUI input 内解析（禁止盘符/UNC/..）
+      · 只允许相对提示词文件所在目录（及其 refs / images 等子目录）查找
+      · 返回值永远是相对 input 的 POSIX 路径，绝不回传主机绝对路径
+      · 插件自己生成的内嵌参考图用 `embedded_refs/<hash>.png` 令牌，不暴露缓存绝对路径
     """
-    text = str(path or "").strip().strip('"').strip("'")
-    if not text:
+    text = str(path or "").strip().strip('"').strip("'").replace("\\", "/")
+    if not text or "\x00" in text or ":" in text or text.startswith("/"):
         return ""
 
-    candidates = []
-    if os.path.isabs(text):
-        candidates.append(text)
-    else:
-        candidates.append(text)
-        if base_dir:
-            for sub in subdirs or ("",):
-                candidates.append(os.path.join(base_dir, sub, text) if sub else os.path.join(base_dir, text))
-
-    for candidate in candidates:
+    # base64 内嵌图落盘后的令牌：只认 EMBED_DIR 下的纯文件名
+    if text.startswith(EMBED_PREFIX):
+        name = text[len(EMBED_PREFIX):]
+        if not name or "/" in name or name in (".", ".."):
+            return ""
         try:
-            if candidate and os.path.isfile(candidate):
-                return os.path.abspath(candidate)
-        except OSError:
-            continue
-    return text
+            embed_root = os.path.realpath(EMBED_DIR)
+            candidate = os.path.realpath(os.path.join(embed_root, name))
+            if os.path.commonpath([
+                os.path.normcase(embed_root), os.path.normcase(candidate)
+            ]) == os.path.normcase(embed_root) and os.path.isfile(candidate):
+                return EMBED_PREFIX + os.path.basename(candidate)
+        except (OSError, ValueError):
+            return ""
+        return ""
+
+    try:
+        from .nodes import _input_directory, _resolve_confined
+    except ImportError:
+        from nodes import _input_directory, _resolve_confined
+
+    root = _input_directory()
+    base_rel = ""
+    if base_dir:
+        try:
+            base_real = os.path.realpath(base_dir)
+            if os.path.commonpath([
+                os.path.normcase(root), os.path.normcase(base_real)
+            ]) != os.path.normcase(root):
+                return ""
+            base_rel = os.path.relpath(base_real, root).replace("\\", "/")
+        except (OSError, ValueError):
+            return ""
+        if base_rel == ".":
+            base_rel = ""
+
+    for sub in subdirs or ("",):
+        pieces = []
+        if base_rel:
+            pieces.append(base_rel)
+        if sub:
+            pieces.append(str(sub).strip("/\\"))
+        pieces.append(text)
+        rel = "/".join(p for p in pieces if p)
+        real, _err = _resolve_confined(rel)
+        if real and os.path.isfile(real):
+            try:
+                rel_out = os.path.relpath(real, root).replace("\\", "/")
+            except ValueError:
+                continue
+            return rel_out
+    return ""
 
 
 def _stem(text):
@@ -414,13 +452,16 @@ def _normalize_pictures(raw, warnings=None):
             embedded = save_embedded_image(data, mime=mime, name=name, warnings=warnings)
         elif path.lower().startswith("data:"):
             embedded = save_embedded_image(path, mime=mime, name=name, warnings=warnings)
+        embedded_abs = ""
         if embedded:
-            path = embedded
+            embedded_abs = embedded
+            path = EMBED_PREFIX + os.path.basename(embedded)
 
         out.append({
             "slot": slot,
             "path": path,
-            "name": name or (os.path.basename(path) if path else "内嵌图%d" % slot),
+            "name": name,
+            "_embedded_abs": embedded_abs,
         })
     return out
 
@@ -452,15 +493,17 @@ def normalize_prompt_data(raw, base_dir="", source=""):
     pictures = _normalize_pictures(data.get("refs") or data.get("pictures"), warnings)
     pictures_out = []
     for pic in pictures:
-        resolved = resolve_asset(pic["path"], base_dir) if pic["path"] else ""
-        exists = bool(resolved) and os.path.isfile(resolved)
+        if pic.get("_embedded_abs"):
+            resolved = EMBED_PREFIX + os.path.basename(pic["_embedded_abs"]) if os.path.isfile(pic["_embedded_abs"]) else ""
+        else:
+            resolved = resolve_asset(pic["path"], base_dir) if pic["path"] else ""
+        exists = bool(resolved)
         if pic["path"] and not exists:
-            warnings.append("参考图找不到：%s" % pic["path"])
+            warnings.append("参考图 %d 找不到或路径不允许" % pic["slot"])
         pictures_out.append({
             "slot": pic["slot"],
             "path": resolved if exists else "",
-            "raw": pic["path"],
-            "name": pic["name"],
+            "name": pic["name"] or (os.path.basename(resolved) if exists else "图%d" % pic["slot"]),
             "exists": exists,
         })
 
@@ -475,10 +518,10 @@ def normalize_prompt_data(raw, base_dir="", source=""):
 
     video = str(data.get("video") or data.get("source") or "").strip()
     video_resolved = resolve_asset(video, base_dir) if video else ""
-    video_exists = bool(video_resolved) and os.path.isfile(video_resolved)
+    video_exists = bool(video_resolved)
     if video and not video_exists:
         # 母片不在本机是常事（片子可能在另一台机器上剪的），不算错误
-        warnings.append("母片路径不存在，已按原样保留：%s" % video)
+        warnings.append("母片路径不存在或不允许，已忽略")
 
     cursor = 0.0
     out = []
@@ -561,9 +604,12 @@ def normalize_prompt_data(raw, base_dir="", source=""):
             text = pic["path"]
             if not text:
                 continue
-            resolved = resolve_asset(text, base_dir)
-            if not resolved or not os.path.isfile(resolved):
-                warnings.append("第 %d 段的参考图找不到：%s" % (i + 1, text))
+            if pic.get("_embedded_abs"):
+                resolved = EMBED_PREFIX + os.path.basename(pic["_embedded_abs"]) if os.path.isfile(pic["_embedded_abs"]) else ""
+            else:
+                resolved = resolve_asset(text, base_dir)
+            if not resolved:
+                warnings.append("第 %d 段的参考图找不到或路径不允许（图%d）" % (i + 1, pic["slot"]))
                 continue
             if resolved not in own_images:
                 own_images.append(resolved)
@@ -633,7 +679,7 @@ def normalize_prompt_data(raw, base_dir="", source=""):
         "version": _to_int(data.get("version"), 1) or 1,
         "source": str(source or ""),
         "video": {
-            "path": video_resolved if video_exists else video,
+            "path": video_resolved if video_exists else "",
             "exists": video_exists,
         } if video else None,
         "fps": _to_float(data.get("fps"), 24.0) or 24.0,
@@ -663,15 +709,17 @@ def load_prompt_file(path):
     @throws {ValueError} 文件不存在 / 越界 / 读不出 / JSON 不合法 / 没有分段
     """
     try:
-        from .nodes import _resolve_confined
+        from .nodes import _input_directory, _resolve_confined
     except ImportError:
-        from nodes import _resolve_confined
-    real, _err = _resolve_confined(path, _SEGMENT_PROMPT_EXTS)
+        from nodes import _input_directory, _resolve_confined
+    raw_path = str(path or "").strip()
+    real, _err = _resolve_confined(raw_path, _SEGMENT_PROMPT_EXTS)
     if not real or not os.path.isfile(real):
         raise ValueError("找不到分段提示词文件（只支持 input 目录内的 json/txt/csv/md）")
+    rel_source = os.path.relpath(real, _input_directory()).replace("\\", "/")
 
     raw = extract_json(read_text(real))
-    data = normalize_prompt_data(raw, base_dir=os.path.dirname(real), source=real)
+    data = normalize_prompt_data(raw, base_dir=os.path.dirname(real), source=rel_source)
     if not data.get("name"):
         data["name"] = os.path.basename(real)
     return data
@@ -712,22 +760,24 @@ def match_clips(segments, clips):
         how = ""
 
         if explicit:
-            if os.path.isfile(explicit):
-                hit = {"path": os.path.abspath(explicit)}
-                how = "路径"
-            elif os.path.isfile(resolve_asset(explicit, "")):
-                hit = {"path": resolve_asset(explicit, "")}
-                how = "路径"
+            norm_explicit = os.path.normcase(explicit.replace("\\", "/").strip("/"))
+            norm_resolved = os.path.normcase(resolve_asset(explicit, "").strip("/")) if resolve_asset(explicit, "") else ""
+            for clip in clips:
+                norm_clip = os.path.normcase(str(clip.get("path") or "").replace("\\", "/").strip("/"))
+                if norm_clip and norm_clip in (norm_explicit, norm_resolved):
+                    hit = clip
+                    how = "路径"
+                    break
+        if explicit and hit is None:
+            stem = _stem(explicit)
+            if stem in by_stem:
+                hit = by_stem[stem]
+                how = "文件名"
             else:
-                stem = _stem(explicit)
-                if stem in by_stem:
-                    hit = by_stem[stem]
-                    how = "文件名"
-                else:
-                    number = _last_number(stem)
-                    if number is not None and number in by_number:
-                        hit = by_number[number]
-                        how = "编号"
+                number = _last_number(stem)
+                if number is not None and number in by_number:
+                    hit = by_number[number]
+                    how = "编号"
 
         if hit is None:
             index = _to_int(seg.get("index"), i + 1) or (i + 1)

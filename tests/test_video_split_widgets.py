@@ -146,3 +146,12 @@ def test_output_ports_append_scale_passthrough():
     assert cls.RETURN_NAMES[16:22] == ("图1", "图2", "图3", "图4", "图5", "图6")
     assert cls.RETURN_NAMES[-1] == "放大倍率"
     assert cls.RETURN_TYPES[-1] == "FLOAT"
+
+
+def test_render_list_keeps_scroll_position():
+    """展开段内参考图/换图会整表重建，必须保留列表滚动位置，避免跳到第一段。"""
+    for name in ("video-split.js", "audio-split.js"):
+        with open(os.path.join(HERE, "web", "js", "nodes", name), encoding="utf-8") as f:
+            js = f.read()
+        assert "const keepScroll = this.listEl.scrollTop;" in js, name
+        assert "this.listEl.scrollTop = keepScroll;" in js, name

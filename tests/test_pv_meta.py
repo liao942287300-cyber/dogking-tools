@@ -331,6 +331,42 @@ def test_clean_prefix():
     assert _meta._clean_prefix("sub/名字") == "sub/名字"
 
 
+def test_clean_prefix_rejects_windows_drive_and_absolute():
+    for bad in ("C:/Windows/evil", "C:\\Windows\\evil", "/abs/evil", "\\server\\share\\evil", "a:b"):
+        try:
+            _meta._clean_prefix(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"unsafe prefix accepted: {bad!r}")
+
+
+def test_stamp_rejects_unsafe_prefix_without_writing(monkeypatch):
+    import glob
+    node = _meta.DogkingPVMetaStamp()
+    before = set(glob.glob(os.path.join(_TMPDIR, "*.png")))
+    out = node.stamp(_batch(1), "正向", "", "C:/Windows/evil", prompt={})
+    after = set(glob.glob(os.path.join(_TMPDIR, "*.png")))
+    assert before == after
+    assert out["ui"].get("images", []) == []
+    assert "拒绝写入" in out["ui"]["dogking_status"][0]
+
+
+def test_next_file_path_does_not_fall_back_on_rejection(monkeypatch):
+    import types
+    fake = types.ModuleType("folder_paths")
+    def _reject(*args, **kwargs):
+        raise Exception("Saving image outside the output folder is not allowed")
+    fake.get_save_image_path = _reject
+    monkeypatch.setitem(sys.modules, "folder_paths", fake)
+    try:
+        _meta._next_file_path("sub/name", _TMPDIR, 8, 8)
+    except Exception as exc:
+        assert "outside" in str(exc).lower()
+    else:
+        raise AssertionError("fallback should not silently write with rejected prefix")
+
+
 # ---------------------------------------------------------------- 直接运行
 
 if __name__ == "__main__":

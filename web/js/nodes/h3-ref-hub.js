@@ -29,7 +29,7 @@ const app = comfyAPI.app?.app;
 const api = comfyAPI.api?.api;
 
 import { skinGlassNode } from "../lib/glass-node.js";
-import { t } from "../lib/i18n.js";
+import { t, optionLabel, localizeBackendText } from "../lib/i18n.js";
 import { convertDialogueText, unwrapDialogueText } from "../lib/h3-prompt-tools.js";
 import {
   pickUploadOrFallback, legacyPick, pickImagePaths,
@@ -1086,8 +1086,8 @@ class H3RefHubPanel {
   }
 
   idxLabel(kind, i) {
-    if (kind === "image") return `参考图 ${i + 1}`;
-    if (kind === "audio") return `音频 ${i + 1}`;
+    if (kind === "image") return t(`参考图 ${i + 1}`, `Reference image ${i + 1}`);
+    if (kind === "audio") return t(`音频 ${i + 1}`, `Audio ${i + 1}`);
     return t("参考视频", "Reference video");
   }
 
@@ -1129,7 +1129,7 @@ class H3RefHubPanel {
       const btn = el("button", "ratio-pill");
       btn.type = "button";
       btn.dataset.key = item.key;
-      btn.append(el("b", "", item.key), el("small", "", item.sub));
+      btn.append(el("b", "", item.key), el("small", "", optionLabel(item.sub)));
       btn.addEventListener("click", () => this.setRatio(item.key));
       ratioGrid.appendChild(btn);
       this.ui.ratioBtns.push(btn);
@@ -2349,7 +2349,7 @@ class H3RefHubPanel {
 
     // 比例胶囊高亮
     this.ui.ratioBtns.forEach((b) => b.classList.toggle("active", b.dataset.key === ratio));
-    const sub = (RATIO_BUTTONS.find((r) => r.key === ratio) || {}).sub || "";
+    const sub = optionLabel((RATIO_BUTTONS.find((r) => r.key === ratio) || {}).sub || "");
     this.ui.ratioNote.innerHTML = t(`当前 <b>${ratio}</b> · ${sub} · ${w1}×${h1}`, `Current <b>${ratio}</b> · ${sub} · ${w1}×${h1}`);
 
     // 一采 / 二采 / 时长
@@ -3071,7 +3071,7 @@ class H3RefHubPanel {
     this.commitConfig();
     this.renderImages();
     this.updateCounts();
-    this.flash(`${this.idxLabel("image", i)}：${slot.on ? t("已启用", "Enabled") : t("已停用（输出 None）", "Disabled (outputs None)")}`);
+    this.flash(`${this.idxLabel("image", i)}${t("：", ": ")}${slot.on ? t("已启用", "Enabled") : t("已停用（输出 None）", "Disabled (outputs None)")}`);
   }
 
   toggleAudio(i) {
@@ -3085,7 +3085,7 @@ class H3RefHubPanel {
     this.commitConfig();
     this.renderAudios();
     this.updateCounts();
-    this.flash(`${this.idxLabel("audio", i)}：${slot.on ? t("已启用", "Enabled") : t("已停用（输出 None）", "Disabled (outputs None)")}`);
+    this.flash(`${this.idxLabel("audio", i)}${t("：", ": ")}${slot.on ? t("已启用", "Enabled") : t("已停用（输出 None）", "Disabled (outputs None)")}`);
   }
 
   toggleVideo() {
@@ -3098,7 +3098,7 @@ class H3RefHubPanel {
     this.commitConfig();
     this.renderVideo();
     this.updateCounts();
-    this.flash(`参考视频：${slot.on ? t("已启用", "Enabled") : t("已停用（输出 None）", "Disabled (outputs None)")}`);
+    this.flash(`${t("参考视频", "Reference video")}${t("：", ": ")}${slot.on ? t("已启用", "Enabled") : t("已停用（输出 None）", "Disabled (outputs None)")}`);
   }
 
   clearImage(i) {
@@ -3109,7 +3109,7 @@ class H3RefHubPanel {
     this.commitConfig();
     this.renderImages();
     this.updateCounts();
-    this.flash(`${this.idxLabel("image", i)}：已移除`);
+    this.flash(`${this.idxLabel("image", i)}${t("：", ": ")}${t("已移除", "removed")}`);
   }
 
   clearAudio(i) {
@@ -3121,7 +3121,7 @@ class H3RefHubPanel {
     this.commitConfig();
     this.renderAudios();
     this.updateCounts();
-    this.flash(`${this.idxLabel("audio", i)}：已移除`);
+    this.flash(`${this.idxLabel("audio", i)}${t("：", ": ")}${t("已移除", "removed")}`);
   }
 
   clearVideo() {
@@ -3226,6 +3226,7 @@ class H3RefHubPanel {
   /* ---------------- 状态行 / 恢复 / 执行反馈 ---------------- */
 
   flash(text, kind = "", persist = false) {
+    text = localizeBackendText(String(text ?? ""));
     if (this.flashTimer) { clearTimeout(this.flashTimer); this.flashTimer = 0; }
     this.ui.flashTxt.textContent = text;
     this.ui.flashTxt.title = text;
@@ -3240,7 +3241,7 @@ class H3RefHubPanel {
   }
 
   showExecStatus(status) {
-    const text = String(status || "").replace(/^\[dogking-tools\]\s*/, "");
+    const text = localizeBackendText(String(status || "").replace(/^\[dogking-tools\]\s*/, ""));
     this.ui.flashTxt.textContent = text;
     this.ui.flashTxt.title = text;
     this.ui.flash.className = "hub-flash ok";

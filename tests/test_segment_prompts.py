@@ -39,7 +39,17 @@ sp = _load("segment_prompts", "dk_segment_prompts_for_test")
 
 
 def _tmpdir(tag="sp"):
-    return tempfile.mkdtemp(prefix="dk_%s_" % tag)
+    folder = tempfile.mkdtemp(prefix="dk_%s_" % tag)
+    _load_nodes()._INPUT_ROOT_OVERRIDE = folder
+    return folder
+
+
+def _load_nodes():
+    mod = sys.modules.get("nodes")
+    if mod is None:
+        mod = _load("nodes", "nodes")
+        sys.modules["nodes"] = mod
+    return mod
 
 
 def _touch(folder, name, data=b"x"):
@@ -233,12 +243,13 @@ def test_segment_embedded_base64_saved_to_cache():
     assert seg["refs_strict"] is True
     assert len(seg["ref_images"]) == 1
     path = seg["ref_images"][0]
-    assert os.path.isfile(path)
-    assert os.path.normcase(os.path.dirname(path)) == os.path.normcase(sp.EMBED_DIR)
+    assert path.startswith(sp.EMBED_PREFIX)
+    assert sp.resolve_asset(path)
+    assert os.path.isfile(os.path.join(sp.EMBED_DIR, os.path.basename(path)))
     assert path.lower().endswith(".png")
     # 同名同内容再解一次，复用同一个哈希文件，不堆副本
     again = sp.save_embedded_image(_PNG_1PX, mime="image/png")
-    assert os.path.normcase(again) == os.path.normcase(path)
+    assert os.path.basename(again) == os.path.basename(path)
 
 
 def test_data_uri_string_is_decoded():
@@ -250,7 +261,8 @@ def test_data_uri_string_is_decoded():
     )
     seg = data["segments"][0]
     assert seg["refs_strict"] is True
-    assert os.path.isfile(seg["ref_images"][0])
+    assert seg["ref_images"][0].startswith(sp.EMBED_PREFIX)
+    assert sp.resolve_asset(seg["ref_images"][0])
 
 
 def test_segment_own_slots_renumbered_with_warning():
@@ -269,6 +281,60 @@ def test_segment_own_slots_renumbered_with_warning():
     seg = data["segments"][0]
     assert [os.path.basename(p) for p in seg["ref_images"]] == ["b.png", "c.png"]
     assert any("不是从 1 连续" in text and "书写顺序" in text for text in data["warnings"])
+
+
+# ---------------------------------------------------------------- 路径限制
+
+def test_prompt_file_paths_cannot_probe_host_paths():
+    """提示词文件来自上传，里面的绝对路径/越狱路径必须拒绝且响应不能泄露宿主路径。"""
+    folder = _tmpdir()
+    outside = tempfile.mkdtemp(prefix="dk_outside_")
+    outside_img = _touch(outside, "secret.png")
+    data = sp.normalize_prompt_data(
+        {
+            "video": outside_img,
+            "refs": {"images": [{"slot": 1, "file": outside_img}]},
+            "segments": [{"prompt": "x", "start": 0, "end": 2, "refs": [{"slot": 1, "file": outside_img}]}],
+        },
+        base_dir=folder,
+    )
+    assert data["refs"]["images"][0]["exists"] is False
+    assert data["refs"]["images"][0]["path"] == ""
+    assert data["video"] is None or data["video"]["exists"] is False
+    assert data["video"] is None or data["video"]["path"] == ""
+    assert data["segments"][0]["ref_images"] == []
+    blob = json.dumps(data, ensure_ascii=False)
+    assert outside_img.replace("\\", "/") not in blob.replace("\\", "/")
+    assert os.path.basename(outside_img) not in blob
+
+    # `..` 越级同样拒绝
+    data2 = sp.normalize_prompt_data(
+        {"refs": {"images": [{"slot": 1, "file": "../" + os.path.basename(outside_img)}]},
+         "segments": [{"prompt": "x", "start": 0, "end": 2}]},
+        base_dir=folder,
+    )
+    assert data2["refs"]["images"][0]["exists"] is False
+
+
+def test_prompt_file_response_uses_relative_input_paths():
+    folder = _tmpdir()
+    _touch(folder, os.path.join("scripts", "prompt.json"))
+    _touch(folder, os.path.join("scripts", "refs", "a.png"))
+    _touch(folder, os.path.join("scripts", "seg_001.mp4"))
+    real = os.path.join(folder, "scripts", "prompt.json")
+    with open(real, "w", encoding="utf-8") as fh:
+        json.dump({
+            "video": "seg_001.mp4",
+            "refs": {"images": [{"slot": 1, "file": "a.png"}]},
+            "segments": [{"prompt": "x", "start": 0, "end": 2, "refs": [{"slot": 1, "file": "a.png"}]}],
+        }, fh)
+    data = sp.load_prompt_file("scripts/prompt.json")
+    assert "/" in data["source"] and not os.path.isabs(data["source"])
+    assert data["refs"]["images"][0]["path"] == "scripts/refs/a.png"
+    assert data["segments"][0]["ref_images"] == ["scripts/refs/a.png"]
+    assert data["video"]["path"] == "scripts/seg_001.mp4"
+    blob = json.dumps(data, ensure_ascii=False)
+    assert folder.replace("\\", "/") not in blob.replace("\\", "/")
 
 
 # ---------------------------------------------------------------- 片段匹配

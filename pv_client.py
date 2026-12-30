@@ -206,47 +206,76 @@ def _discover_base():
             executor.shutdown(wait=False)
 
 
+def _parse_origin(base):
+    """解析成 (scheme, host, port)；拒绝 userinfo、缺端口和非法端口，忽略 path/query。"""
+    try:
+        parsed = urllib.parse.urlsplit(base)
+    except Exception:
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if not host or port is None:
+        return None
+    return parsed.scheme, host, port
+
+
+def _format_origin(scheme, host, port):
+    """拼出规范 origin（不带任何 path / query / fragment）。"""
+    host_part = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    return f"{scheme}://{host_part}:{port}"
+
+
 def _addr_allowed(base):
     """
-    SSRF 防护：手填「服务地址」只允许本机 PromptVault，禁止任意主机。
+    SSRF 防护：手填「服务地址」只允许本机 PromptVault，禁止任意主机 / 任意端口 / 任意路径。
 
-    注册审核要求：共享工作流不能把 addr 指向内网/云元数据等地址，让后端代 fetch
-    并把响应体吐回去。只放行：
-      · 回环主机（127.0.0.1 / localhost / ::1）+ PromptVault 端口（8765-8775）
-      · 运营者在服务端用环境变量 DOGKING_PV_ADDR 显式配置的地址（不受工作流控制）
+    注册审核要求：共享工作流不能把 addr 指向内网/云元数据等地址，也不能借同主机的
+    其他 Web 服务路径让后端代 fetch。只放行：
+      · 回环主机（127.0.0.1 / localhost / ::1）+ 明确端口且属于 PromptVault 端口（8765-8775）
+      · 运营者在服务端用环境变量 DOGKING_PV_ADDR 显式配置的 origin（不受工作流控制）
+
+    base 必须是规范化 origin：不带 path / query / userinfo，端口必须显式填写。
     """
+    parts = _parse_origin(base)
+    if not parts:
+        return False
+    scheme, host, port = parts
+    # 拒绝带有路径、查询串、片段或网桥信息的地址（调用方应已 normalize）
     try:
         parsed = urllib.parse.urlsplit(base)
     except Exception:
         return False
-    if parsed.scheme not in ("http", "https"):
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
         return False
-    host = (parsed.hostname or "").lower()
-    port = parsed.port
+    if parsed.username is not None or parsed.password is not None:
+        return False
 
     operator = os.environ.get("DOGKING_PV_ADDR", "").strip()
     if operator:
         if not operator.lower().startswith(("http://", "https://")):
             operator = "http://" + operator
-        try:
-            op = urllib.parse.urlsplit(operator)
-            if host == (op.hostname or "").lower() and (port or 80) == (op.port or 80):
-                return True
-        except Exception:
-            pass
+        op_parts = _parse_origin(operator)
+        if op_parts and op_parts[1] == host and op_parts[2] == port:
+            return True
 
     if host in ("127.0.0.1", "localhost", "::1"):
-        if port is None or port in PORT_CANDIDATES:
-            return True
+        return port in PORT_CANDIDATES
     return False
 
 
 def resolve_base(addr=""):
     """
-    把「服务地址」输入解析成 http://host:port。
+    把「服务地址」输入解析成规范 origin（http://host:port，绝不保留 path）。
 
     留空 → 并发探 8765-8775，探到的结果进程内缓存；
-    填了 → 经 SSRF 校验（只允许本机 PromptVault 端口或运营者配置的地址）后使用。
+    填了 → 经 SSRF 校验（只允许本机 PromptVault 端口且显式端口，或运营者配置的 origin）后使用。
 
     @returns {str|None} 可用的基地址；探不到 / 地址被安全策略拒绝返回 None
     """
@@ -256,7 +285,10 @@ def resolve_base(addr=""):
     if raw:
         if not (raw.lower().startswith("http://") or raw.lower().startswith("https://")):
             raw = "http://" + raw
-        base = raw.rstrip("/")
+        parts = _parse_origin(raw)
+        if not parts:
+            return None
+        base = _format_origin(*parts)
         if not _addr_allowed(base):
             return None
         return base

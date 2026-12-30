@@ -433,6 +433,12 @@ def _resolve_embedded_image_path(path):
         return ""
     if os.path.splitext(cleaned)[1].lower() not in IMAGE_EXTENSIONS:
         return ""
+    normalized = cleaned.replace("\\", "/")
+    if normalized.startswith("embedded_refs/"):
+        token_name = normalized[len("embedded_refs/"):]
+        if not token_name or "/" in token_name or token_name in (".", ".."):
+            return ""
+        cleaned = os.path.join(_embedded_refs_dir(), token_name)
     allowed_dirs = []
     for embed in (_embedded_refs_dir(), os.path.join(os.path.dirname(os.path.abspath(__file__)), "embedded_refs")):
         if embed:

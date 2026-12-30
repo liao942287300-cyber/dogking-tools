@@ -12,7 +12,7 @@
  *    混用必然有人忘了判断，表现为「面板空白但控制台没报错」。
  */
 
-import { t } from "./i18n.js";
+import { t, localizeBackendText } from "./i18n.js";
 
 /**
  * ComfyUI 的 app / api。
@@ -80,11 +80,11 @@ async function parseResponse(res, path) {
   }
 
   if (!res.ok) {
-    const msg = (payload && payload.error) || text || `HTTP ${res.status}`;
+    const msg = localizeBackendText((payload && payload.error) || text || `HTTP ${res.status}`);
     throw makeError(t(`请求失败（${path}）：${msg}`, `Request failed (${path}): ${msg}`), payload, res.status);
   }
   if (payload && payload.ok === false) {
-    throw makeError(payload.error || t("接口返回失败", "API returned failure"), payload, res.status);
+    throw makeError(localizeBackendText(payload.error) || t("接口返回失败", "API returned failure"), payload, res.status);
   }
   if (!payload) {
     throw makeError(t(`响应不是 JSON（${path}）`, `Response is not JSON (${path})`), null, res.status);

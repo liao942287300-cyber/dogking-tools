@@ -295,11 +295,15 @@ print("\n=== 8. SSRF 防护：手填地址只允许本机 PromptVault 端口 / �
 pv.reset_caches()
 check_true("回环 + PromptVault 端口放行", pv.resolve_base("127.0.0.1:8765") is not None)
 check_true("localhost 放行", pv.resolve_base("localhost:8770") is not None)
+check("回环不带端口被拒", pv.resolve_base("127.0.0.1"), None)
+check("回环 http 默认端口被拒", pv.resolve_base("http://localhost"), None)
 check("云元数据地址被拒", pv.resolve_base("http://169.254.169.254/latest"), None)
 check("外网主机被拒", pv.resolve_base("http://example.com"), None)
 check("回环但非 PromptVault 端口被拒", pv.resolve_base("127.0.0.1:9999"), None)
 check("伪装回环的域名被拒", pv.resolve_base("http://127.0.0.1.evil.com"), None)
 check("内网主机被拒", pv.resolve_base("http://192.168.1.50:8765"), None)
+check("addr 的 path 被丢弃", pv.resolve_base("http://127.0.0.1:8765/admin/metrics"), "http://127.0.0.1:8765")
+check("addr 的 query 被丢弃", pv.resolve_base("http://127.0.0.1:8765/?x=1"), "http://127.0.0.1:8765")
 
 # 运营者服务端环境变量配置的地址放行（不受工作流控制），其余仍拒
 os.environ["DOGKING_PV_ADDR"] = "http://192.168.1.50:8765"

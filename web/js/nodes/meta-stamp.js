@@ -15,6 +15,8 @@
  * 完整文案仍然在 `ui.dogking_status` 和控制台日志里。
  */
 
+import { localizeBackendText } from "../lib/i18n.js";
+
 const comfyAPI = window.comfyAPI || {};
 const app = comfyAPI.app?.app;
 
@@ -56,7 +58,8 @@ if (app) {
       nodeType.prototype.onExecuted = function (message) {
         onExecuted?.apply(this, arguments);
 
-        const text = message?.dogking_badge?.[0];
+        const rawText = message?.dogking_badge?.[0];
+        const text = typeof rawText === "string" ? localizeBackendText(rawText) : rawText;
         // 后端说「没有可显示的内容」时把旧 badge 清掉，
         // 否则上一次成功执行的绿标会一直挂在那儿骗人。
         const Badge = window.LGraphBadge;

@@ -188,7 +188,8 @@
           "自然荒野": "Wilderness",
           "幻想世界": "Fantasy",
           "太空": "Space",
-          "水下": "Underwater"
+          "水下": "Underwater",
+          "3D 渲染": "3D Render"
         }
       },
       "选择模式": {

@@ -11,7 +11,7 @@
  */
 
 import { skinGlassNode } from "../lib/glass-node.js";
-import { t } from "../lib/i18n.js";
+import { t, localizeBackendText } from "../lib/i18n.js";
 import {
   pickBrowserFiles, filterBrowserFiles, sortBrowserFiles, uploadToInput,
   pickUploadOrFallback, legacyPick, pickImagePaths,
@@ -1277,7 +1277,10 @@ class VideoSplitPanel {
       this.masterDuration = Number(data.source_duration || data.duration) || 0;
       this.recalcTimeline();
       const fps = Number(data.fps) || FPS;
-      this.nameEl.textContent = `${data.name} · ${fmt(this.duration)} · ${data.width}×${data.height} · ${fps.toFixed(2)}fps${data.normalized ? " · 预览 1080P/24" : " · 原片"}`;
+      const modeNote = data.normalized
+        ? t(" · 预览 1080P/24", " · Preview 1080P/24")
+        : t(" · 原片", " · Source");
+      this.nameEl.textContent = `${data.name} · ${fmt(this.duration)} · ${data.width}×${data.height} · ${fps.toFixed(2)}fps${modeNote}`;
 
       const url = this.videoUrl();
       if (url) this.videoEl.src = url;
@@ -1877,7 +1880,7 @@ class VideoSplitPanel {
             this.applyClips(data?.clips || [], data?.errors || []);
             return;
           }
-          errors.push(`${file.name || t("视频", "video")}：${err?.message || err}`);
+          errors.push(`${file.name || t("视频", "video")}${t("：", ": ")}${err?.message || err}`);
         }
       }
       if (!clips.length) {
@@ -2462,6 +2465,8 @@ class VideoSplitPanel {
   /* ---------------- 段清单 ---------------- */
 
   renderList() {
+    // 重建段行会清空滚动位置，点击段内参考图或增删图时保持当前浏览位置，避免跳回第一段
+    const keepScroll = this.listEl.scrollTop;
     this.rows = [];
     this.listEl.innerHTML = "";
     if (!this.segments.length) {
@@ -2534,6 +2539,7 @@ class VideoSplitPanel {
       fitTextarea(prompt);
       if (!prompt.scrollHeight) requestAnimationFrame(() => fitTextarea(prompt));
     });
+    this.listEl.scrollTop = keepScroll;
   }
 
   /* ---------------- 全局参考图（画在节点顶部空白区） ---------------- */
@@ -2802,7 +2808,10 @@ class VideoSplitPanel {
     if (hit.kind === "short") {
       // 短边已经做成节点 widget「参考短边」；画布上点一下仍然能改，改完写回 widget
       const v = window.prompt(
-        "参考图短边（像素）：短边缩到这个值、长边等比；0 = 原图",
+        t(
+          "参考图短边（像素）：短边缩到这个值、长边等比；0 = 原图",
+          "Reference short edge (px): scale the short edge to this value, keep aspect ratio; 0 = original",
+        ),
         String(this.refShort || REF_SHORT_DEFAULT),
       );
       if (v === null) return;
@@ -3218,7 +3227,8 @@ class VideoSplitPanel {
   }
 
   flash(text) {
-    this.flashEl.textContent = String(text || "");
+    text = localizeBackendText(String(text || ""));
+    this.flashEl.textContent = text;
     if (this.flashTimer) clearTimeout(this.flashTimer);
     this.flashTimer = setTimeout(() => {
       if (this.flashEl.textContent === String(text || "")) this.flashEl.textContent = "";

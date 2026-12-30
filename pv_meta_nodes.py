@@ -420,19 +420,32 @@ def _next_file_path(prefix, output_dir, width, height):
 
     优先用 ComfyUI 的 `get_save_image_path`：它会处理 `%date%` 这类占位符、
     自动建子目录、并且按已有文件算下一个序号（和 SaveImage 的编号规则一致）。
-    拿不到就退化成「时间戳命名」，功能不受影响。
+    拿不到 ComfyUI 的 folder_paths（独立测试环境）才退化成时间戳命名。
+    安全要求：get_save_image_path 拒绝的 prefix 必须向上抛出，绝不能退回原始
+    prefix 拼文件名（Windows 下带盘符的 prefix 会让 os.path.join 跳到任意目录）。
     """
     try:
         import folder_paths
-        folder, name, counter, subfolder, _p = folder_paths.get_save_image_path(
-            prefix, output_dir, width, height
-        )
-        return folder, f"{name}_{counter:05}_.png", subfolder
     except Exception:
         import time
         folder = output_dir
         os.makedirs(folder, exist_ok=True)
         return folder, f"{prefix}_{int(time.time() * 1000)}.png", ""
+
+    folder, name, counter, subfolder, _p = folder_paths.get_save_image_path(
+        prefix, output_dir, width, height
+    )
+    try:
+        root_real = os.path.realpath(output_dir)
+        folder_real = os.path.realpath(folder)
+        inside = os.path.commonpath([
+            os.path.normcase(root_real), os.path.normcase(folder_real)
+        ]) == os.path.normcase(root_real)
+    except (OSError, ValueError):
+        inside = False
+    if not inside:
+        raise ValueError("Refusing to save outside the output directory")
+    return folder, f"{name}_{counter:05}_.png", subfolder
 
 
 def _to_pil(image):
@@ -497,8 +510,15 @@ def save_with_metadata(pil_img, text, prefix, extra_chunks=None):
 
 
 def _clean_prefix(prefix):
-    """前缀清洗：去掉路径分隔符和空白，空值退回默认名。"""
-    text = str(prefix or "").strip().replace("\\", "/")
+    """前缀清洗：拒绝盘符 / UNC / 根锚定 / 空字节，去掉路径分隔符与 `..`，空值退回默认名。"""
+    raw = str(prefix or "").strip()
+    if not raw:
+        return DEFAULT_PREFIX
+    if "\x00" in raw or ":" in raw:
+        raise ValueError("Invalid filename prefix: drive letters and colons are not allowed")
+    text = raw.replace("\\", "/")
+    if text.startswith("/"):
+        raise ValueError("Invalid filename prefix: absolute or UNC paths are not allowed")
     text = text.strip("/")
     if not text:
         return DEFAULT_PREFIX
@@ -564,7 +584,11 @@ class DogkingPVMetaStamp:
         return float("NaN")
 
     def stamp(self, 图片, 正向提示词="", 负向提示词="", 文件名前缀=DEFAULT_PREFIX, prompt=None):
-        prefix = _clean_prefix(文件名前缀)
+        try:
+            prefix = _clean_prefix(文件名前缀)
+        except ValueError as exc:
+            image = 图片 if 图片 is not None else _blank_image()
+            return self._result(image, f"文件名前缀无效，拒绝写入：{exc}")
 
         # 图片为空：状态条说清楚 + 给灰图。
         # 🔴 **不能返回 None** —— 这个图片口是透传的，用户早就连好下游了，

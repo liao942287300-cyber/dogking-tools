@@ -7,7 +7,7 @@
  * 落进 input/dogking-tools/{refs,audio,video,prompts}/，返回 input 相对路径。
  */
 
-import { t } from "./i18n.js";
+import { t, localizeBackendText } from "./i18n.js";
 
 export const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"];
 export const AUDIO_EXTENSIONS = [".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".wma"];
@@ -176,7 +176,7 @@ export async function uploadToInput(api, file, kind, { probe = false } = {}) {
   if (!res.ok || data?.ok === false || data?.error || !data?.path) {
     const status = Number(res.status) || 0;
     const code = (status === 404 || status === 405) ? "upload_route_missing" : "upload_failed";
-    throw uploadError(data?.error || `HTTP ${status}`, code, status);
+    throw uploadError(localizeBackendText(data?.error) || `HTTP ${status}`, code, status);
   }
   return {
     ...data,
@@ -235,7 +235,7 @@ export async function legacyPick(api, route, { body = null, multiple = false } =
   }
   const res = await api.fetchApi(route, options);
   const data = await res.json();
-  if (data?.error) throw uploadError(data.error);
+  if (data?.error) throw uploadError(localizeBackendText(data.error));
   if (multiple) {
     return (Array.isArray(data?.paths) ? data.paths : [])
       .map((p) => String(p || "")).filter(Boolean).map((p) => ({ path: p, name: "" }));

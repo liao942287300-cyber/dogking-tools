@@ -11,7 +11,7 @@
  */
 
 import { hideWidgetAsData } from "../lib/ui.js";
-import { t } from "../lib/i18n.js";
+import { t, localizeBackendText } from "../lib/i18n.js";
 
 const comfyAPI = window.comfyAPI || {};
 const app = comfyAPI.app?.app;
@@ -78,7 +78,8 @@ if (app) {
       nodeType.prototype.onExecuted = function (message) {
         onExecuted?.apply(this, arguments);
 
-        const text = message?.dogking_badge?.[0];
+        const rawText = message?.dogking_badge?.[0];
+        const text = typeof rawText === "string" ? localizeBackendText(rawText) : rawText;
         // 后端没给文案时清掉旧 badge，否则上一轮的「完成 1909 帧」会一直挂着骗人
         const Badge = window.LGraphBadge;
         if (!text || typeof Badge !== "function") {
@@ -87,8 +88,8 @@ if (app) {
           return;
         }
 
-        // 文案以「完成」/「单段」开头就是收工状态，其余算进行中
-        const done = text.startsWith("完成") || text.startsWith("单段");
+        // 文案以「完成」/「单段」/Done/Single 开头就是收工状态，其余算进行中
+        const done = /^(完成|单段)/.test(String(rawText || "")) || /^(Done|Single)\b/.test(String(text));
         const style = done ? STYLE_DONE : STYLE_PENDING;
         try {
           this.badges = [new Badge({ text, ...style, xOffset: badgeShift(text, style) })];

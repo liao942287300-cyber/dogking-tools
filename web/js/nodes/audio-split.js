@@ -33,7 +33,7 @@
  */
 
 import { skinGlassNode } from "../lib/glass-node.js";
-import { t } from "../lib/i18n.js";
+import { t, localizeBackendText } from "../lib/i18n.js";
 import {
   pickUploadOrFallback, legacyPick, pickImagePaths,
   AUDIO_ACCEPT, AUDIO_MEDIA_EXTENSIONS,
@@ -2165,7 +2165,10 @@ class AudioSplitPanel {
     if (!hit) return;
     if (hit.kind === "short") {
       const v = window.prompt(
-        "短边限制（像素）：短边缩到这个值、长边等比，不裁切不补边；0 = 原图",
+        t(
+          "短边限制（像素）：短边缩到这个值、长边等比，不裁切不补边；0 = 原图",
+          "Reference short edge (px): scale the short edge to this value, keep aspect ratio (no crop/pad); 0 = original",
+        ),
         String(this.refShort || REF_SHORT_DEFAULT),
       );
       if (v === null) return;
@@ -2839,6 +2842,8 @@ class AudioSplitPanel {
   /* ---------------- 段清单 ---------------- */
 
   renderList() {
+    // 重建段行会清空滚动位置，展开段内参考图/换图时保持当前浏览位置，避免跳回第一段
+    const keepScroll = this.listEl.scrollTop;
     this.listEl.textContent = "";
     this.rows = [];
     if (!this.segments.length) {
@@ -2935,6 +2940,7 @@ class AudioSplitPanel {
         this.listEl.appendChild(this.buildSegRefRow(i, seg));
       }
     });
+    this.listEl.scrollTop = keepScroll;
     this.paintTicks();
     this.updateExecInfo();
   }
@@ -3138,7 +3144,7 @@ class AudioSplitPanel {
    * 面板一窄还被截成「已回到第_」。提示归提示，信息归信息。
    */
   flash(text) {
-    const line = String(text || "").trim();
+    const line = localizeBackendText(String(text || "")).trim();
     if (!this.flashEl) return;
     if (this._flashTimer) clearTimeout(this._flashTimer);
     this.flashEl.textContent = line;

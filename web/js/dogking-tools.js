@@ -18,7 +18,7 @@
  */
 
 import { drawBadge, setWidgetVisible, moveWidgetAfter } from "./lib/ui.js";
-import { t } from "./lib/i18n.js";
+import { t, optionLabel, localizeBackendText } from "./lib/i18n.js";
 import {
   pickBrowserFiles, filterBrowserFiles, sortBrowserFiles, uploadToInput,
   canFallbackToServerDialog, uploadRouteMissingMessage,
@@ -70,9 +70,46 @@ if (!app || !api) {
   boot();
 }
 
+/**
+ * 中文下拉值作为工作流数据保留以兼容旧工作流；英文 locale 只替换可见标签。
+ * 在节点创建 / 读取工作流后给所有原生 combo 挂上 getOptionLabel。
+ */
+function applyLocalizedComboLabels(node) {
+  const widgets = node?.widgets;
+  if (!Array.isArray(widgets)) return;
+  for (const widget of widgets) {
+    const opts = widget?.options;
+    if (!opts || !Array.isArray(opts.values) || opts.__dkOptionLabelPatched) continue;
+    const prev = opts.getOptionLabel;
+    try {
+      opts.getOptionLabel = (value) => {
+        const mapped = optionLabel(value);
+        if (mapped !== String(value ?? "")) return mapped;
+        return typeof prev === "function" ? prev(value) : value;
+      };
+      opts.__dkOptionLabelPatched = true;
+    } catch (err) { /* 某些自定义控件 options 只读，忽略 */ }
+  }
+}
+
 function boot() {
   /** 本次执行结束后要不要自动排下一次 */
   let pendingContinue = false;
+
+  app.registerExtension({
+    name: "dogking.tools.localizedComboLabels",
+    beforeRegisterNodeDef(nodeType, nodeData) {
+      if (!String(nodeData?.name || "").startsWith("Dogking")) return;
+      for (const hook of ["onNodeCreated", "onConfigure"]) {
+        const orig = nodeType.prototype[hook];
+        nodeType.prototype[hook] = function () {
+          const result = typeof orig === "function" ? orig.apply(this, arguments) : undefined;
+          applyLocalizedComboLabels(this);
+          return result;
+        };
+      }
+    },
+  });
 
   api.addEventListener(EVENT_NEXT, (e) => {
     pendingContinue = Boolean(e?.detail?.should_continue);
@@ -142,7 +179,7 @@ function boot() {
                 if (data?.path) {
                   applyPath(data.path);
                 } else if (data?.error) {
-                  alert(t("打开文件选择框失败：\n", "Failed to open file dialog:\n") + data.error);
+                  alert(t("打开文件选择框失败：\n", "Failed to open file dialog:\n") + localizeBackendText(data.error));
                 }
               }
             } catch (err) {
@@ -187,7 +224,7 @@ function boot() {
               node.dogkingStatus = t("计数已重置（下次从第 1 行开始）", "Counter reset (will start from line 1 next run)");
               node.setDirtyCanvas?.(true, true);
             } else {
-              alert(t("重置失败：", "Reset failed: ") + (data?.error || t("未知错误", "unknown error")));
+              alert(t("重置失败：", "Reset failed: ") + (localizeBackendText(data?.error) || t("未知错误", "unknown error")));
             }
           } catch (err) {
             alert(t("重置请求失败：", "Reset request failed: ") + err);
@@ -241,7 +278,7 @@ function boot() {
         onExecuted?.apply(this, arguments);
         const status = message?.dogking_status?.[0];
         if (typeof status === "string") {
-          this.dogkingStatus = status;
+          this.dogkingStatus = localizeBackendText(status);
           this.setDirtyCanvas?.(true, true);
         }
       };
@@ -373,7 +410,7 @@ function boot() {
                 if (typeof folderWidget.callback === "function") folderWidget.callback(data.path);
                 node.setDirtyCanvas?.(true, true);
               } else if (data?.error) {
-                alert(t("打开文件夹选择框失败：\n", "Failed to open folder dialog:\n") + data.error);
+                alert(t("打开文件夹选择框失败：\n", "Failed to open folder dialog:\n") + localizeBackendText(data.error));
               }
             };
             try {
@@ -468,7 +505,7 @@ function boot() {
               updateImageHeader(node);
               node.setDirtyCanvas?.(true, true);
             } else {
-              alert(t("重置失败：", "Reset failed: ") + (data?.error || t("未知错误", "unknown error")));
+              alert(t("重置失败：", "Reset failed: ") + (localizeBackendText(data?.error) || t("未知错误", "unknown error")));
             }
           } catch (err) {
             alert(t("重置请求失败：", "Reset request failed: ") + err);
@@ -568,7 +605,7 @@ function boot() {
         onExecuted?.apply(this, arguments);
         const status = message?.dogking_status?.[0];
         if (typeof status === "string") {
-          this.dogkingStatus = status;
+          this.dogkingStatus = localizeBackendText(status);
           updateImageHeader(this);
           this.setDirtyCanvas?.(true, true);
         }
@@ -667,7 +704,7 @@ async function refreshTotal(node, path) {
       body: JSON.stringify({ path }),
     });
     const data = await res.json();
-    node.dogkingStatus = data?.error ? data.error : t(`共 ${data.total} 条`, `${data.total} prompts`);
+    node.dogkingStatus = data?.error ? localizeBackendText(data.error) : t(`共 ${data.total} 条`, `${data.total} prompts`);
     node.setDirtyCanvas?.(true, true);
   } catch (err) {
     // 静默失败，不影响主流程
@@ -829,7 +866,7 @@ function updateImageHeader(node) {
     return;
   }
 
-  const matched = String(node.dogkingStatus || "").match(/第\s*(\d+)\s*\//);
+  const matched = String(node.dogkingStatus || "").match(/(?:第\s*|(?:Image|Line)\s+)(\d+)\s*\//);
   const current = matched ? Number(matched[1]) : 0;
   el.head.textContent = current
     ? t(`共 ${total} 张，当前第 ${current} 张`, `${total} images, current ${current}`)
@@ -956,7 +993,7 @@ async function refreshImageTotal(node) {
     });
     const data = await res.json();
     node.dogkingFolderTotal = Number(data?.total) || 0;
-    if (data?.error) node.dogkingStatus = data.error;
+    if (data?.error) node.dogkingStatus = localizeBackendText(data.error);
     node.setDirtyCanvas?.(true, true);
     renderImageDrop(node);
   } catch (err) {
