@@ -16,7 +16,8 @@ import {
   pickBrowserFiles, filterBrowserFiles, sortBrowserFiles, uploadToInput,
   pickUploadOrFallback, legacyPick, pickImagePaths,
   canFallbackToServerDialog, uploadRouteMissingMessage,
-  VIDEO_ACCEPT, VIDEO_EXTENSIONS, PROMPT_ACCEPT, PROMPT_EXTENSIONS,
+  hasFileTransfer, filesFromDataTransfer,
+  VIDEO_ACCEPT, VIDEO_EXTENSIONS, PROMPT_ACCEPT, PROMPT_EXTENSIONS, IMAGE_EXTENSIONS,
 } from "../lib/browser-files.js";
 
 const comfyAPI = window.comfyAPI || {};
@@ -190,6 +191,21 @@ function injectStyles() {
   height: 1px;
   pointer-events: none;
   background: linear-gradient(90deg, transparent, rgba(110, 168, 255, 0.8), rgba(167, 139, 250, 0.8), transparent);
+}
+.dk-vs.dk-dragging {
+  border-color: rgba(110, 168, 255, 0.72);
+  box-shadow: inset 0 0 0 1px rgba(110, 168, 255, 0.28), 0 10px 30px -18px rgba(0, 0, 0, 0.8);
+}
+.dk-vs.dk-dragging::after {
+  content: attr(data-drop-hint);
+  position: absolute; left: 50%; top: 8px; transform: translateX(-50%);
+  z-index: 40; pointer-events: none;
+  max-width: 86%; padding: 4px 12px; border-radius: 999px;
+  border: 1px solid rgba(110, 168, 255, 0.68);
+  background: rgba(13, 20, 35, 0.94);
+  color: #eaf2ff; font-size: 10.5px; font-weight: 600; line-height: 1.5;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), 0 0 16px rgba(110, 168, 255, 0.22);
 }
 .dk-vs button {
   appearance: none;
@@ -865,6 +881,7 @@ class VideoSplitPanel {
     // 自动连续：pendingNext 防重复排队，lastSig 是上次真正跑过的项目指纹
     this.pendingNext = false;
     this.lastSig = "";
+    this.dropBusy = false;
 
     // restore 会被 onConfigure 的 setTimeout 再调一次；绑定后即使被当回调传出去也不会丢 this
     this.restore = this.restore.bind(this);
@@ -1002,6 +1019,7 @@ class VideoSplitPanel {
     this.el.addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
     this.el.addEventListener("dblclick", stop);
     this.el.addEventListener("contextmenu", stop);
+    this.bindFileDrop();
 
     this.btnPick.addEventListener("click", () => this.pickVideo());
     this.btnReload.addEventListener("click", () => this.loadVideo(false));
@@ -1189,6 +1207,236 @@ class VideoSplitPanel {
   }
 
   /* ---------------- 视频 ---------------- */
+
+  bindFileDrop() {
+    const root = this.el;
+    root.dataset.dropHint = t("松开导入：视频 / 分段提示词 / 参考图（多视频按分段视频导入）", "Drop video / segment prompts / ref images (multiple videos import as segments)");
+    const isFileDrag = (e) => hasFileTransfer(e.dataTransfer);
+
+    root.addEventListener("dragenter", (e) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      root.classList.add("dk-dragging");
+    });
+
+    root.addEventListener("dragover", (e) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      root.classList.add("dk-dragging");
+    });
+
+    root.addEventListener("dragleave", (e) => {
+      if (!root.classList.contains("dk-dragging")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const related = e.relatedTarget;
+      if (related && root.contains(related)) return;
+      const rect = root.getBoundingClientRect();
+      const inside = e.clientX >= rect.left && e.clientX <= rect.right
+        && e.clientY >= rect.top && e.clientY <= rect.bottom;
+      if (!inside) root.classList.remove("dk-dragging");
+    });
+
+    root.addEventListener("drop", (e) => {
+      if (!root.classList.contains("dk-dragging") && !isFileDrag(e)) return;
+      // 必须拦住冒泡：否则 ComfyUI 画布会把拖进来的文件当工作流 JSON 解析
+      e.preventDefault();
+      e.stopPropagation();
+      const files = filesFromDataTransfer(e.dataTransfer);
+      root.classList.remove("dk-dragging");
+      if (!files.length) return this.flash(t("没有可导入的文件", "No importable files"));
+      this.handleDroppedFiles(files);
+    });
+  }
+
+  dropErrorText(err) {
+    return err?.code === "upload_route_missing"
+      ? uploadRouteMissingMessage()
+      : String(err?.message || err);
+  }
+
+  async loadDroppedMainVideo(file) {
+    this.flash(t(`拖入上传视频：${file.name}`, `Uploading dropped video: ${file.name}`));
+    let up;
+    try {
+      up = await uploadToInput(api, file, "video");
+    } catch (err) {
+      return { ok: false, error: t("拖入上传失败：", "Drop upload failed: ") + this.dropErrorText(err) };
+    }
+    const path = String(up?.path || "");
+    if (!path) return { ok: false, error: t("上传结果缺少路径", "Upload returned no path") };
+
+    // 和点「选择视频」一致：选了母片 = 退出分段视频模式
+    if (this.clips.length) {
+      this.clips = [];
+      this.writeClips();
+    }
+    this.segments = [];
+    this.active = 0;
+    this.writeWidget("当前段", 1);
+    this.commit();
+    this.promptFile = "";
+    if (this.promptEl) this.promptEl.textContent = t("未导入提示词文件", "No prompt file imported");
+    this.lastSig = "";
+    this.writeWidget("视频路径", path);
+    await this.loadVideo(true);
+    return { ok: this.loadedPath === path, path };
+  }
+
+  async importDroppedClips(videos) {
+    const sorted = sortBrowserFiles(videos);
+    const files = sorted.slice(0, MAX_CLIPS);
+    const clips = [];
+    const errors = [];
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      this.flash(t(`拖入上传分段视频 ${i + 1}/${files.length}：${file.name}`, `Uploading dropped segment video ${i + 1}/${files.length}: ${file.name}`));
+      try {
+        const up = await uploadToInput(api, file, "video", { probe: true });
+        clips.push({
+          path: String(up?.path || ""),
+          name: String(file.name || up?.name || baseName(up?.path)),
+          duration: Number(up?.duration) || 0,
+        });
+      } catch (err) {
+        errors.push(`${file.name || t("视频", "video")}${t("：", ": ")}${this.dropErrorText(err)}`);
+      }
+    }
+    if (!clips.length) {
+      return {
+        ok: false,
+        error: t("导入失败：", "Import failed: ") + (errors[0] || t("没有读到可用视频", "No usable videos")),
+      };
+    }
+    this.applyClips(clips, errors);
+    return {
+      ok: this.clips.length > 0,
+      count: this.clips.length,
+      skipped: Math.max(0, sorted.length - files.length),
+      errors,
+      error: errors[0] || "",
+    };
+  }
+
+  async importDroppedPromptFile(file) {
+    this.flush();
+    const clips = this.clips.map((clip) => ({ path: clip.path, name: clip.name }));
+    this.flash(t(`拖入上传提示词文件：${file.name}`, `Uploading dropped prompt file: ${file.name}`));
+    let path = "";
+    try {
+      const up = await uploadToInput(api, file, "prompt");
+      path = String(up?.path || "");
+      if (!path) throw new Error(t("上传结果缺少路径", "Upload returned no path"));
+    } catch (err) {
+      return { ok: false, error: t("导入失败：", "Import failed: ") + this.dropErrorText(err) };
+    }
+    try {
+      const res = await api.fetchApi("/dogking-tools/import_prompt_file", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, clips }),
+      });
+      const data = await res.json();
+      if (data?.error) return { ok: false, error: t("导入失败：", "Import failed: ") + data.error };
+      if (data?.canceled || data?.cancelled) return { ok: false, error: t("已取消", "Cancelled") };
+      this.applyPromptData(data);
+      return { ok: true, name: file.name };
+    } catch (err) {
+      return { ok: false, error: t("导入分段提示词失败：", "Failed to import segment prompts: ") + this.dropErrorText(err) };
+    }
+  }
+
+  async handleDroppedFiles(files) {
+    if (this.dropBusy) return this.flash(t("正在上传中，请稍候再拖入", "Upload in progress; please drop again shortly"));
+    const list = Array.from(files || []).filter(Boolean);
+    const videos = filterBrowserFiles(list, VIDEO_EXTENSIONS);
+    const prompts = filterBrowserFiles(list, PROMPT_EXTENSIONS);
+    const images = filterBrowserFiles(list, IMAGE_EXTENSIONS);
+    const unknown = list.filter(
+      (f) => !videos.includes(f) && !prompts.includes(f) && !images.includes(f),
+    );
+    if (!videos.length && !prompts.length && !images.length) {
+      return this.flash(unknown.length
+        ? t("不支持的文件类型：请拖入视频 / 分段提示词 / 参考图", "Unsupported files: drop video / segment prompt / reference images")
+        : t("没有可导入的文件", "No importable files"));
+    }
+
+    this.dropBusy = true;
+    const notes = [];
+    const failures = [];
+    try {
+      if (videos.length) {
+        if (videos.length > 1 || prompts.length) {
+          const res = await this.importDroppedClips(videos);
+          if (res.ok) {
+            notes.unshift(t(`已拖入 ${res.count} 段分段视频`, `Dropped ${res.count} segment video(s) imported`));
+            if (res.skipped) {
+              notes.push(t(`超出 ${MAX_CLIPS} 段上限，跳过 ${res.skipped} 个视频`, `Exceeded ${MAX_CLIPS}-segment limit; skipped ${res.skipped} video(s)`));
+            }
+            if (res.errors?.length) failures.push(t(`${res.errors.length} 个分段视频读取失败`, `${res.errors.length} segment video(s) unreadable`));
+          } else {
+            failures.push(res.error);
+          }
+        } else {
+          const res = await this.loadDroppedMainVideo(videos[0]);
+          if (res.ok) notes.unshift(t(`已拖入视频：${videos[0].name}`, `Dropped video loaded: ${videos[0].name}`));
+          else failures.push(res.error || t("视频载入失败", "Failed to load video"));
+        }
+      }
+
+      if (prompts.length) {
+        if (prompts.length > 1) {
+          notes.push(t(`分段提示词一次只收 1 个，已用首个（跳过 ${prompts.length - 1} 个）`, `Only 1 segment prompt file is accepted; used first (skipped ${prompts.length - 1})`));
+        }
+        const res = await this.importDroppedPromptFile(prompts[0]);
+        if (res.ok) notes.unshift(t(`已拖入提示词文件：${res.name}`, `Dropped prompt file imported: ${res.name}`));
+        else failures.push(res.error);
+      }
+
+      if (images.length) {
+        const room = Math.max(0, MAX_REFS - this.globalRefs.length);
+        if (room <= 0) {
+          notes.push(t("全局参考图已满 6 张，图片未导入", "Global refs already full (6); images not imported"));
+        } else {
+          const use = images.slice(0, room);
+          const uploaded = [];
+          for (let i = 0; i < use.length; i += 1) {
+            this.flash(t(`拖入上传参考图 ${i + 1}/${use.length}：${use[i].name}`, `Uploading dropped ref image ${i + 1}/${use.length}: ${use[i].name}`));
+            try {
+              const up = await uploadToInput(api, use[i], "image");
+              const path = String(up?.path || "");
+              if (!path) throw new Error(t("上传结果缺少路径", "Upload returned no path"));
+              uploaded.push(path);
+            } catch (err) {
+              failures.push(t(`参考图 ${use[i].name} 上传失败：`, `Ref image ${use[i].name} upload failed: `) + this.dropErrorText(err));
+            }
+          }
+          if (uploaded.length) {
+            this.globalRefs = cleanPaths(this.globalRefs.concat(uploaded), MAX_REFS);
+            this.writeRefs();
+            this.refreshCanvas();
+            this.renderList();
+            notes.unshift(t(`全局参考图 ${this.globalRefs.length}/${MAX_REFS} 张`, `Global refs ${this.globalRefs.length}/${MAX_REFS}`));
+          }
+          if (images.length > use.length) {
+            notes.push(t(`全局参考图只空 ${room} 个槽位，跳过 ${images.length - use.length} 张`, `Only ${room} global ref slot(s) free; skipped ${images.length - use.length} image(s)`));
+          }
+        }
+      }
+
+      if (unknown.length) {
+        notes.push(t(`跳过 ${unknown.length} 个不支持的文件`, `${unknown.length} unsupported file(s) skipped`));
+      }
+      if (notes.length || failures.length) {
+        this.flash(notes.concat(failures).join(t("；", "; ")));
+      }
+    } finally {
+      this.dropBusy = false;
+    }
+  }
 
   async pickVideo() {
     try {

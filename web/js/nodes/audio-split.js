@@ -36,7 +36,9 @@ import { skinGlassNode } from "../lib/glass-node.js";
 import { t, localizeBackendText } from "../lib/i18n.js";
 import {
   pickUploadOrFallback, legacyPick, pickImagePaths,
-  AUDIO_ACCEPT, AUDIO_MEDIA_EXTENSIONS,
+  uploadToInput, uploadRouteMissingMessage,
+  hasFileTransfer, filesFromDataTransfer, filterBrowserFiles,
+  AUDIO_ACCEPT, AUDIO_MEDIA_EXTENSIONS, IMAGE_EXTENSIONS,
 } from "../lib/browser-files.js";
 
 const comfyAPI = window.comfyAPI || {};
@@ -250,6 +252,21 @@ function injectStyles() {
   height: 1px;
   pointer-events: none;
   background: linear-gradient(90deg, transparent, rgba(110, 168, 255, 0.8), rgba(167, 139, 250, 0.8), transparent);
+}
+.dk-as.dk-dragging {
+  border-color: rgba(110, 168, 255, 0.72);
+  box-shadow: inset 0 0 0 1px rgba(110, 168, 255, 0.28), 0 10px 30px -18px rgba(0, 0, 0, 0.8);
+}
+.dk-as.dk-dragging::after {
+  content: attr(data-drop-hint);
+  position: absolute; left: 50%; top: 8px; transform: translateX(-50%);
+  z-index: 40; pointer-events: none;
+  max-width: 86%; padding: 4px 12px; border-radius: 999px;
+  border: 1px solid rgba(110, 168, 255, 0.68);
+  background: rgba(13, 20, 35, 0.94);
+  color: #eaf2ff; font-size: 10.5px; font-weight: 600; line-height: 1.5;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), 0 0 16px rgba(110, 168, 255, 0.22);
 }
 /* 全局提示词：原生多行 widget 藏掉之后，值从这里编辑（卡片） */
 .dk-as-global {
@@ -1088,6 +1105,7 @@ class AudioSplitPanel {
     this.globalRefs = [];
     this.refShort = REF_SHORT_DEFAULT;
     this.refOpen = -1;      // 展开了参考图子行的段下标（-1 = 都没展开）
+    this.dropBusy = false;
 
     this.restore = this.restore.bind(this);
     this.build();
@@ -1206,6 +1224,7 @@ class AudioSplitPanel {
     this.el.addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
     this.el.addEventListener("dblclick", (e) => e.stopPropagation());
     this.el.addEventListener("contextmenu", (e) => e.stopPropagation());
+    this.bindFileDrop();
 
     this.btnPick.addEventListener("click", () => this.pickAudio());
     this.btnReload.addEventListener("click", () => this.loadPeaks(true));
@@ -2295,6 +2314,130 @@ class AudioSplitPanel {
     return `${base}|${this.segments.length}`;
   }
 
+  bindFileDrop() {
+    const root = this.el;
+    root.dataset.dropHint = t("松开导入：音频 / 视频（图片加入全局参考图）", "Drop audio/video (images add to global refs)");
+    const isFileDrag = (e) => hasFileTransfer(e.dataTransfer);
+
+    root.addEventListener("dragenter", (e) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      root.classList.add("dk-dragging");
+    });
+
+    root.addEventListener("dragover", (e) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      root.classList.add("dk-dragging");
+    });
+
+    root.addEventListener("dragleave", (e) => {
+      if (!root.classList.contains("dk-dragging")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const related = e.relatedTarget;
+      if (related && root.contains(related)) return;
+      const rect = root.getBoundingClientRect();
+      const inside = e.clientX >= rect.left && e.clientX <= rect.right
+        && e.clientY >= rect.top && e.clientY <= rect.bottom;
+      if (!inside) root.classList.remove("dk-dragging");
+    });
+
+    root.addEventListener("drop", (e) => {
+      if (!root.classList.contains("dk-dragging") && !isFileDrag(e)) return;
+      // 必须拦住冒泡：否则 ComfyUI 画布会把拖进来的文件当工作流 JSON 解析
+      e.preventDefault();
+      e.stopPropagation();
+      const files = filesFromDataTransfer(e.dataTransfer);
+      root.classList.remove("dk-dragging");
+      if (!files.length) return this.flash(t("没有可导入的文件", "No importable files"));
+      this.handleDroppedFiles(files);
+    });
+  }
+
+  async uploadDroppedFile(file, kind) {
+    try {
+      const up = await uploadToInput(api, file, kind);
+      const path = String(up?.path || "");
+      if (!path) throw new Error(t("上传结果缺少路径", "Upload returned no path"));
+      return path;
+    } catch (err) {
+      const message = err?.code === "upload_route_missing"
+        ? uploadRouteMissingMessage()
+        : String(err?.message || err);
+      this.flash(t(`拖入上传失败（${file?.name || "文件"}）：${message}`, `Drop upload failed (${file?.name || "file"}): ${message}`));
+      return "";
+    }
+  }
+
+  async handleDroppedFiles(files) {
+    if (this.dropBusy) return this.flash(t("正在上传中，请稍候再拖入", "Upload in progress; please drop again shortly"));
+    const list = Array.from(files || []).filter(Boolean);
+    const media = filterBrowserFiles(list, AUDIO_MEDIA_EXTENSIONS);
+    const images = filterBrowserFiles(list, IMAGE_EXTENSIONS);
+    const unknown = list.filter((f) => !media.includes(f) && !images.includes(f));
+    if (!media.length && !images.length) {
+      return this.flash(unknown.length
+        ? t("不支持的文件类型：请拖入音频 / 视频 / 图片", "Unsupported files: drop audio / video / images")
+        : t("没有可导入的文件", "No importable files"));
+    }
+
+    this.dropBusy = true;
+    const notes = [];
+    let mainName = "";
+    try {
+      if (media.length) {
+        const file = media[0];
+        if (media.length > 1) {
+          notes.push(t(`音频/视频一次只收 1 个，已用首个（跳过 ${media.length - 1} 个）`, `Only 1 main audio/video is accepted; used first (skipped ${media.length - 1})`));
+        }
+        this.flash(t(`拖入上传中：${file.name}`, `Uploading dropped file: ${file.name}`));
+        const path = await this.uploadDroppedFile(file, "audio");
+        if (path) {
+          this.writeWidget("文件路径", path);
+          const ok = await this.loadPeaks(true);
+          if (ok !== false) mainName = file.name;
+        }
+      }
+
+      if (images.length) {
+        const room = Math.max(0, MAX_REFS - this.globalRefs.length);
+        if (room <= 0) {
+          notes.push(t("全局参考图已满 6 张，图片未导入", "Global refs already full (6); images not imported"));
+        } else {
+          const use = images.slice(0, room);
+          const uploaded = [];
+          for (let i = 0; i < use.length; i += 1) {
+            this.flash(t(`拖入上传参考图 ${i + 1}/${use.length}：${use[i].name}`, `Uploading dropped ref image ${i + 1}/${use.length}: ${use[i].name}`));
+            const path = await this.uploadDroppedFile(use[i], "image");
+            if (path) uploaded.push(path);
+          }
+          if (uploaded.length) {
+            mergePaths(this.globalRefs, uploaded);
+            this.commitRefs();
+            this.renderRefs();
+            this.renderList();
+            notes.unshift(t(`全局参考图 ${this.globalRefs.length}/${MAX_REFS} 张`, `Global refs ${this.globalRefs.length}/${MAX_REFS}`));
+          }
+          if (images.length > use.length) {
+            notes.push(t(`全局参考图只空 ${room} 个槽位，跳过 ${images.length - use.length} 张`, `Only ${room} global ref slot(s) free; skipped ${images.length - use.length} image(s)`));
+          }
+        }
+      }
+
+      if (unknown.length) {
+        notes.push(t(`跳过 ${unknown.length} 个不支持的文件`, `${unknown.length} unsupported file(s) skipped`));
+      }
+      if (mainName) notes.unshift(t(`已拖入音频/视频：${mainName}`, `Dropped audio/video loaded: ${mainName}`));
+      if (notes.length) this.flash(notes.join(t("；", "; ")));
+    } finally {
+      this.dropBusy = false;
+    }
+  }
+
   async pickAudio() {
     try {
       const picked = await pickUploadOrFallback(api, {
@@ -2321,7 +2464,7 @@ class AudioSplitPanel {
       this.duration = 0;
       this.peaks = [];
       this.draw();
-      return;
+      return false;
     }
 
     this.nameEl.textContent = t("解码中…", "Decoding…");
@@ -2340,7 +2483,7 @@ class AudioSplitPanel {
       if (!data?.ok) {
         this.nameEl.textContent = t("读不出来", "Cannot read");
         this.flash(data?.error || t("音频解码失败", "Audio decode failed"));
-        return;
+        return false;
       }
       this.duration = Number(data.duration) || 0;
       this.peaks = Array.isArray(data.peaks) ? data.peaks : [];
@@ -2374,6 +2517,7 @@ class AudioSplitPanel {
       // 换音频后播放位置归零；同一音频重载则保留原位置（够不到就夹回总长）
       this.updateProgress(Math.min(this.audioEl.currentTime || 0, this.duration));
       this.draw();
+      return true;
     } catch (err) {
       const aborted = err?.name === "AbortError";
       this.nameEl.textContent = aborted ? t("解码超时", "Decode timeout") : t("请求失败", "Request failed");
@@ -2382,6 +2526,7 @@ class AudioSplitPanel {
           ? t("后端解码超时：音频可能太大或格式不支持。换 wav/mp3 再试，或看控制台报错", "Backend decode timeout: audio may be too large or unsupported. Try wav/mp3, or check the console")
           : t("音频解码请求失败：", "Audio decode request failed: ") + err
       );
+      return false;
     } finally {
       clearTimeout(timer);
     }

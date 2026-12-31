@@ -72,6 +72,55 @@ export function filterBrowserFiles(files, extensions) {
   return list.filter((f) => f && allowed.has(fileExt(f.name)));
 }
 
+/** 是否是从系统/桌面拖入的文件（排除节点/文本等内部拖拽）。 */
+export function hasFileTransfer(dataTransfer) {
+  if (!dataTransfer) return false;
+  try {
+    const types = Array.from(dataTransfer.types || []);
+    if (types.includes("Files")) return true;
+  } catch (err) { /* 忽略 */ }
+  try {
+    return !!(dataTransfer.files && dataTransfer.files.length);
+  } catch (err) {
+    return false;
+  }
+}
+
+/** 从 drop 事件的 DataTransfer 里取 File[]（兼容 files 为空但有 items 的浏览器）。 */
+export function filesFromDataTransfer(dataTransfer) {
+  if (!dataTransfer) return [];
+  try {
+    const direct = Array.from(dataTransfer.files || []);
+    if (direct.length) return direct;
+  } catch (err) { /* 忽略 */ }
+  const out = [];
+  try {
+    for (const item of Array.from(dataTransfer.items || [])) {
+      if (!item || item.kind !== "file") continue;
+      const file = typeof item.getAsFile === "function" ? item.getAsFile() : null;
+      if (file) out.push(file);
+    }
+  } catch (err) { /* 忽略 */ }
+  return out;
+}
+
+/** 按扩展名把素材分成图片 / 音频 / 视频；未知类型进 unknown。 */
+export function splitBrowserFilesByKind(files) {
+  const out = { images: [], audios: [], videos: [], unknown: [] };
+  const imageSet = new Set(IMAGE_EXTENSIONS);
+  const audioSet = new Set(AUDIO_EXTENSIONS);
+  const videoSet = new Set(VIDEO_EXTENSIONS);
+  for (const file of Array.from(files || [])) {
+    if (!file) continue;
+    const ext = fileExt(file.name);
+    if (imageSet.has(ext)) out.images.push(file);
+    else if (audioSet.has(ext)) out.audios.push(file);
+    else if (videoSet.has(ext)) out.videos.push(file);
+    else out.unknown.push(file);
+  }
+  return out;
+}
+
 export function sortBrowserFiles(files) {
   const natural = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
   return Array.from(files || []).slice().sort((a, b) => natural(

@@ -5,11 +5,11 @@
  *   · 顶部状态条：一采 / 二采 / 帧数 / 启用素材数 实时跟着参数变
  *   · 参数卡：比例（8 个胶囊）、放大倍率（2× / 1.5×）、二采MP挡位、
  *            参考图短边、视频时长、提示词
- *   · 参考图 9 槽：点缩略图选图（支持一次多选顺着往后填）、右上角独立开关、
- *                缩略图下方显示「原图尺寸 → 短边限制后的尺寸」
+ *   · 参考图 9 槽：点缩略图选图（支持一次多选顺着往后填），也可把图片/音频/视频直接拖进对应槽位或缺省分流到空槽；
+ *                右上角独立开关、缩略图下方显示「原图尺寸 → 短边限制后的尺寸」
  *   · 参考音频 3 槽 + 参考视频 1 槽：点槽位选文件；音频可点左侧按钮试听（波形进度），
  *                视频可点画面试看（带声音、进度条与时间）；带时长 / 采样率 / 波形 / 元信息
- *   · 续接视频 1 槽：点卡片选文件（可小窗试看），头部带 续接帧数 5 / 22 / 39 三档与续接开关，
+ *   · 续接视频 1 槽：点卡片选文件（可小窗试看），同样支持拖入视频；头部带 续接帧数 5 / 22 / 39 三档与续接开关，
  *                输出视频末尾 N 帧到「续接帧」，供 MiniMaxH3AddGuide 续接
  *   · 每个槽位右上角（音频在行尾）都有自己的独立开关；空槽（未选素材）开关禁用置灰
  *   · 节点没有任何输入口；只输出 1 个「参考包」，接 H3 输出聚合节点展开成 25 路（第 25 路为放大倍率浮点透传）
@@ -33,8 +33,11 @@ import { t, optionLabel, localizeBackendText } from "../lib/i18n.js";
 import { convertDialogueText, unwrapDialogueText } from "../lib/h3-prompt-tools.js";
 import {
   pickUploadOrFallback, legacyPick, pickImagePaths,
+  uploadToInput, uploadRouteMissingMessage,
+  hasFileTransfer, filesFromDataTransfer,
   AUDIO_ACCEPT, AUDIO_MEDIA_EXTENSIONS, VIDEO_ACCEPT, VIDEO_EXTENSIONS,
 } from "../lib/browser-files.js";
+import { planHubDrop } from "../lib/h3-ref-drop.js";
 
 const NODE_NAME = "DogkingH3RefHub";
 const OUT_NODE_NAME = "DogkingH3RefHubOut";
@@ -428,6 +431,26 @@ function injectStyles() {
   background: linear-gradient(90deg, transparent, rgba(110, 168, 255, 0.8), rgba(167, 139, 250, 0.8), transparent);
 }
 .dk-hub button { font-family: inherit; }
+.dk-hub.dk-dragging {
+  border-color: rgba(110, 168, 255, 0.72);
+  box-shadow: inset 0 0 0 1px rgba(110, 168, 255, 0.28), 0 10px 30px -18px rgba(0, 0, 0, 0.8);
+}
+.dk-hub.dk-dragging::after {
+  content: attr(data-drop-hint);
+  position: absolute; left: 50%; top: 8px; transform: translateX(-50%);
+  z-index: 40; pointer-events: none;
+  max-width: 84%; padding: 4px 12px; border-radius: 999px;
+  border: 1px solid rgba(110, 168, 255, 0.68);
+  background: rgba(13, 20, 35, 0.94);
+  color: #eaf2ff; font-size: 10.5px; font-weight: 600; line-height: 1.5;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), 0 0 16px rgba(110, 168, 255, 0.22);
+}
+.dk-hub .drop-target {
+  outline: 1.5px dashed rgba(110, 168, 255, 0.95) !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px rgba(110, 168, 255, 0.16) !important;
+}
 
 /* ---------- 主体布局：默认单列；节点拉宽（.wide）时横向分两个区域 ---------- */
 .hub-body { display: flex; flex-direction: column; gap: 8px; flex: 0 0 auto; min-width: 0; }
@@ -993,6 +1016,7 @@ class H3RefHubPanel {
     this.composing = false;
     this.promptSel = null;
     this.ui = {};
+    this.dropHoverEl = null;
     injectStyles();
     this.build();
     this.mount.appendChild(this.root);
@@ -1252,6 +1276,7 @@ class H3RefHubPanel {
 
     // --- 参考图 9 槽 ---
     const imgSec = el("section", "hub-sec");
+    imgSec.dataset.dropZone = "images";
     const imgHead = el("div", "sec-head");
     const imgLeft = el("div", "sec-left");
     imgLeft.append(el("span", "sec-dot"), el("span", "sec-title", t("参考图", "Reference images")), (this.ui.imgCount = el("span", "sec-count", t("0 / 9 启用", "0 / 9 enabled"))));
@@ -1269,6 +1294,7 @@ class H3RefHubPanel {
     const media = el("div", "hub-media");
 
     const audCol = el("div", "media-col");
+    audCol.dataset.dropZone = "audios";
     const audHead = el("div", "sec-head");
     const audLeft = el("div", "sec-left");
     audLeft.append(el("span", "sec-dot d-aud"), el("span", "sec-title", t("参考音频", "Reference audio")), (this.ui.audCount = el("span", "sec-count", t("0 / 3 启用", "0 / 3 enabled"))));
@@ -1283,6 +1309,7 @@ class H3RefHubPanel {
     audCol.append(audHead, audList);
 
     const vidCol = el("div", "media-col");
+    vidCol.dataset.dropZone = "video";
     const vidHead = el("div", "sec-head");
     const vidLeft = el("div", "sec-left");
     vidLeft.append(el("span", "sec-dot d-vid"), el("span", "sec-title", t("参考视频", "Reference video")));
@@ -1295,6 +1322,7 @@ class H3RefHubPanel {
 
     // --- 续接视频：续接帧数 5 / 22 / 39 + 续接开关 + 视频槽 ---
     const contSec = el("section", "hub-cont-sec");
+    contSec.dataset.dropZone = "continue";
     const contHead = el("div", "cont-head");
     const contLeft = el("div", "sec-left");
     const contCount = el("span", "sec-count", t("未选", "None"));
@@ -1339,7 +1367,7 @@ class H3RefHubPanel {
     // --- 底部状态行 ---
     const flash = el("div", "hub-flash");
     const fdot = el("span", "fdot");
-    const ftxt = el("span", "ftxt", t("就绪 · 点槽位选素材；音频可试听、视频可试看", "Ready · click a slot to pick media; audio can preview, video can play"));
+    const ftxt = el("span", "ftxt", t("就绪 · 点槽位选素材，或把图片 / 音频 / 视频拖进来；音频可试听、视频可试看", "Ready · click a slot or drop image / audio / video files; audio can preview, video can play"));
     flash.append(fdot, ftxt);
     this.ui.flash = flash;
     this.ui.flashTxt = ftxt;
@@ -1357,6 +1385,7 @@ class H3RefHubPanel {
 
   buildContinueTile() {
     const root = el("div", "cont-card");
+    root.dataset.dropSlot = "continue";
     const thumb = el("div", "cont-thumb");
     const video = document.createElement("video");
     video.muted = false; video.loop = false; video.playsInline = true; video.preload = "metadata";
@@ -1431,6 +1460,7 @@ class H3RefHubPanel {
 
   buildImageTile(i) {
     const root = el("div", "img-slot");
+    root.dataset.dropSlot = `image:${i}`;
     const thumb = el("div", "thumb");
     const img = el("img", "thumb-img");
     img.alt = "";
@@ -1484,6 +1514,7 @@ class H3RefHubPanel {
 
   buildAudioTile(i) {
     const root = el("div", "aud-slot");
+    root.dataset.dropSlot = `audio:${i}`;
     const ico = el("button", "aud-ico");
     ico.type = "button";
     ico.innerHTML = ICON.music;
@@ -1530,6 +1561,7 @@ class H3RefHubPanel {
 
   buildVideoTile() {
     const root = el("div", "vid-slot");
+    root.dataset.dropSlot = "video";
     const thumb = el("div", "vid-thumb");
     const video = document.createElement("video");
     video.muted = false; video.loop = false; video.playsInline = true; video.preload = "metadata";
@@ -1626,6 +1658,268 @@ class H3RefHubPanel {
 
   /* ---------------- 事件绑定 ---------------- */
 
+  bindFileDrop() {
+    const root = this.root;
+    root.dataset.dropHint = t("松开导入参考素材（图片 / 音频 / 视频）", "Drop to import reference media (image / audio / video)");
+    const isFileDrag = (e) => hasFileTransfer(e.dataTransfer);
+
+    root.addEventListener("dragenter", (e) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      root.classList.add("dk-dragging");
+      this.updateDropHighlight(e.target);
+    });
+
+    root.addEventListener("dragover", (e) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      root.classList.add("dk-dragging");
+      this.updateDropHighlight(e.target);
+    });
+
+    root.addEventListener("dragleave", (e) => {
+      if (!root.classList.contains("dk-dragging")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const related = e.relatedTarget;
+      if (related && root.contains(related)) return;
+      // 有些浏览器跨元素拖拽时 relatedTarget 为 null，用鼠标坐标判断是否还在面板内
+      const rect = root.getBoundingClientRect();
+      const inside = e.clientX >= rect.left && e.clientX <= rect.right
+        && e.clientY >= rect.top && e.clientY <= rect.bottom;
+      if (!inside) this.clearDropHighlight();
+    });
+
+    root.addEventListener("drop", (e) => {
+      if (!root.classList.contains("dk-dragging") && !isFileDrag(e)) return;
+      // 和图片拖拽区一样：必须拦住冒泡，否则 ComfyUI 画布会把文件当工作流 JSON 解析
+      e.preventDefault();
+      e.stopPropagation();
+      const target = this.resolveDropTarget(e.target);
+      const files = filesFromDataTransfer(e.dataTransfer);
+      this.clearDropHighlight();
+      if (!files.length) {
+        this.flash(t("没有可导入的文件", "No importable files"), "err");
+        return;
+      }
+      this.handleDroppedFiles(files, target);
+    });
+  }
+
+  resolveDropTarget(node) {
+    const root = this.root;
+    const el = node && node.nodeType === 1 ? node : (node?.parentElement || null);
+    if (el) {
+      const slot = el.closest?.("[data-drop-slot]");
+      if (slot && root.contains(slot)) {
+        const raw = String(slot.dataset.dropSlot || "");
+        const [kind, idxRaw] = raw.split(":");
+        const index = Number.parseInt(idxRaw, 10);
+        return {
+          scope: "slot",
+          kind,
+          ...(Number.isFinite(index) ? { index } : {}),
+          el: slot,
+          key: raw,
+        };
+      }
+      const zone = el.closest?.("[data-drop-zone]");
+      if (zone && root.contains(zone)) {
+        const kind = String(zone.dataset.dropZone || "");
+        return { scope: "zone", kind, el: zone, key: `zone:${kind}` };
+      }
+    }
+    return { scope: "panel", kind: "", el: root, key: "panel" };
+  }
+
+  updateDropHighlight(node) {
+    const target = this.resolveDropTarget(node);
+    const next = target.el && target.el !== this.root ? target.el : null;
+    if (this.dropHoverEl === next) return;
+    if (this.dropHoverEl) this.dropHoverEl.classList.remove("drop-target");
+    this.dropHoverEl = next;
+    if (this.dropHoverEl) this.dropHoverEl.classList.add("drop-target");
+  }
+
+  clearDropHighlight() {
+    this.root.classList.remove("dk-dragging");
+    if (this.dropHoverEl) {
+      this.dropHoverEl.classList.remove("drop-target");
+      this.dropHoverEl = null;
+    }
+  }
+
+  dropBlockedMessage(plan) {
+    switch (plan?.blocking) {
+      case "image_slot_type":
+        return t("参考图槽位只支持图片文件", "Image slots accept image files only");
+      case "audio_slot_type":
+        return t("参考音频槽位只支持音频 / 视频文件", "Audio slots accept audio / video files only");
+      case "video_slot_type":
+        return t("视频槽位只支持视频文件", "Video slots accept video files only");
+      case "images_full":
+        return t(`参考图 ${MAX_IMAGES} 个槽位已满，请拖到要替换的槽位`, `All ${MAX_IMAGES} image slots are full; drop onto a slot to replace it`);
+      case "audios_full":
+        return t(`参考音频 ${MAX_AUDIOS} 个槽位已满，请拖到要替换的槽位`, `All ${MAX_AUDIOS} audio slots are full; drop onto a slot to replace it`);
+      case "video_full":
+        return t("参考视频槽位已有素材，请拖到参考视频槽位替换", "Reference video is occupied; drop onto its slot to replace it");
+      case "continue_full":
+        return t("续接视频槽位已有素材，请拖到续接视频槽位替换", "Continuation video is occupied; drop onto its slot to replace it");
+      case "no_files":
+        return t("没有可导入的文件", "No importable files");
+      case "unsupported":
+      default:
+        return t("不支持的文件类型（支持图片 / 音频 / 视频）", "Unsupported file type (supports image / audio / video)");
+    }
+  }
+
+  async handleDroppedFiles(files, target) {
+    const plan = planHubDrop({
+      files,
+      target,
+      cfg: this.cfg,
+      maxImages: MAX_IMAGES,
+      maxAudios: MAX_AUDIOS,
+    });
+    if (!plan.tasks.length) {
+      this.flash(this.dropBlockedMessage(plan), "err");
+      return;
+    }
+
+    const keys = Array.from(new Set(plan.tasks.map((task) => task.busyKey)));
+    if (keys.some((key) => this.busy[key])) {
+      this.flash(t("正在上传素材，请稍候再拖入", "Upload already in progress; please drop again shortly"), "err");
+      return;
+    }
+    keys.forEach((key) => { this.busy[key] = true; });
+
+    const uploaded = [];
+    const errors = [];
+    try {
+      for (let i = 0; i < plan.tasks.length; i += 1) {
+        const task = plan.tasks[i];
+        this.flash(
+          t(`拖入上传中 ${i + 1}/${plan.tasks.length}：${task.file.name}`, `Uploading dropped file ${i + 1}/${plan.tasks.length}: ${task.file.name}`),
+          "",
+          true,
+        );
+        try {
+          const res = await uploadToInput(api, task.file, task.uploadKind);
+          const path = String(res?.path || "");
+          if (!path) throw new Error(t("上传结果缺少路径", "Upload returned no path"));
+          uploaded.push({ ...task, path });
+        } catch (err) {
+          const message = err?.code === "upload_route_missing"
+            ? uploadRouteMissingMessage()
+            : String(err?.message || err);
+          errors.push({ file: task.file, message });
+        }
+      }
+    } finally {
+      keys.forEach((key) => { this.busy[key] = false; });
+    }
+
+    const applied = this.applyDroppedResults(uploaded);
+    this.finishDropFeedback(applied, plan, errors);
+  }
+
+  applyDroppedResults(uploaded) {
+    const counts = { image: 0, audio: 0, video: 0, continue: 0 };
+    let changed = false;
+
+    for (const item of uploaded) {
+      if (item.slot === "image") {
+        this.cfg.images[item.index] = { path: item.path, on: true };
+        counts.image += 1;
+        changed = true;
+      } else if (item.slot === "audio") {
+        if (this.playingAudio === item.index) this.stopAudio();
+        this.cfg.audios[item.index] = { path: item.path, on: true };
+        counts.audio += 1;
+        changed = true;
+      } else if (item.slot === "video") {
+        try { this.ui.vidTile?.video?.pause(); } catch (err) { /* 忽略 */ }
+        this.cfg.video = { path: item.path, on: true };
+        this.videoFailed = "";
+        this.ui.vidTile?.root?.classList.remove("img-broken", "playing");
+        counts.video += 1;
+        changed = true;
+      } else if (item.slot === "continue") {
+        try { this.ui.contTile?.video?.pause(); } catch (err) { /* 忽略 */ }
+        this.cfg.continuation = {
+          path: item.path,
+          on: true,
+          frames: normalizeContinueFrames(this.cfg.continuation.frames),
+        };
+        this.contFailed = "";
+        this.ui.contTile?.root?.classList.remove("playing");
+        counts.continue += 1;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.commitConfig();
+      if (counts.image) this.renderImages();
+      if (counts.audio) this.renderAudios();
+      if (counts.video) this.renderVideo();
+      if (counts.continue) this.renderContinue();
+      this.updateCounts();
+    }
+    return { counts, changed };
+  }
+
+  finishDropFeedback(applied, plan, errors) {
+    const parts = [];
+    if (applied.counts.image) {
+      const n = applied.counts.image;
+      parts.push(t(`参考图 ${n} 张`, `${n} image${n === 1 ? "" : "s"}`));
+    }
+    if (applied.counts.audio) {
+      const n = applied.counts.audio;
+      parts.push(t(`参考音频 ${n} 条`, `${n} audio${n === 1 ? "" : "s"}`));
+    }
+    if (applied.counts.video) parts.push(t("参考视频", "reference video"));
+    if (applied.counts.continue) parts.push(t("续接视频", "continuation video"));
+
+    const skipped = { type: 0, full: 0, single: 0 };
+    for (const item of plan.skipped || []) {
+      skipped[item.reason] = (skipped[item.reason] || 0) + 1;
+    }
+    const notes = [];
+    if (skipped.type) {
+      const n = skipped.type;
+      notes.push(t(`跳过 ${n} 个不支持的文件`, `${n} unsupported file${n === 1 ? "" : "s"} skipped`));
+    }
+    if (skipped.full) {
+      const n = skipped.full;
+      notes.push(t(`跳过 ${n} 个（槽位已满）`, `${n} skipped (slot full)`));
+    }
+    if (skipped.single) {
+      const n = skipped.single;
+      notes.push(t(`跳过 ${n} 个多余视频（只收 1 个）`, `${n} extra video${n === 1 ? "" : "s"} skipped (single slot)`));
+    }
+    if (errors.length) {
+      notes.push(t(`${errors.length} 个上传失败：${errors[0].message}`, `${errors.length} upload failed: ${errors[0].message}`));
+    }
+
+    if (!parts.length) {
+      if (errors.length) {
+        this.flash(notes.join(t("；", "; ")), "err");
+      } else {
+        this.flash(this.dropBlockedMessage(plan), "err");
+      }
+      return;
+    }
+
+    const head = t(`已拖入导入：${parts.join("、")}`, `Imported by drop: ${parts.join(", ")}`);
+    const text = notes.length ? `${head}${t("；", "; ")}${notes.join(t("；", "; "))}` : head;
+    this.flash(text, errors.length ? "err" : "");
+  }
+
   bind() {
     const stop = (e) => e.stopPropagation();
     this.root.addEventListener("pointerdown", stop);
@@ -1634,6 +1928,7 @@ class H3RefHubPanel {
     this.root.addEventListener("dblclick", stop);
     this.root.addEventListener("contextmenu", stop);
     this.root.addEventListener("keydown", stop);
+    this.bindFileDrop();
 
     this.bindNumber(this.ui.shortEdge, "参考短边", { min: 0, max: 8192, decimals: 0, fallback: DEFAULT_SHORT_EDGE });
     this.bindNumber(this.ui.seconds, t("视频时长", "Duration"), { min: 0.2, max: 150, decimals: 2, fallback: DEFAULT_SECONDS });
@@ -3235,7 +3530,7 @@ class H3RefHubPanel {
       this.flashTimer = setTimeout(() => {
         this.flashTimer = 0;
         if (this.execStatus) this.showExecStatus(this.execStatus);
-        else this.flash(t("就绪 · 点槽位选素材；音频可试听、视频可试看", "Ready · click a slot to pick media; audio can preview, video can play"), "", true);
+        else this.flash(t("就绪 · 点槽位选素材，或把图片 / 音频 / 视频拖进来；音频可试听、视频可试看", "Ready · click a slot or drop image / audio / video files; audio can preview, video can play"), "", true);
       }, 2600);
     }
   }
